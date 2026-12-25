@@ -14,7 +14,7 @@ export function words(v) {
     if (v >= size) return `${words(Math.floor(v / size))} ${name} ${words(v % size)}`.trim();
 }
 
-export const earnings = s => [['Basic', s.basic], ['House rent allowance', s.hra], ['Conveyance', s.conveyance], ['Other allowance', s.other], ...s.additions.map(i => [i.label, i.amount])].filter((r, i) => i === 0 || n(r[1]));
+export const earnings = s => [['Basic Salary', s.basic], ['House Rent Allowance (HRA)', s.hra], ['Conveyance', s.conveyance], ['Other Allowance', s.other], ...s.additions.map(i => [i.label, i.amount])].filter((r, i) => i === 0 || n(r[1]));
 export const cuts = s => [['Provident fund (PF)', s.pf], ['ESI', s.esi], ['Income tax (TDS)', s.tds], ...s.deductions.map(i => [i.label, i.amount])].filter(r => n(r[1]));
 
 export function payslipPdf(s, company, monthName) {
@@ -29,11 +29,11 @@ export function payslipPdf(s, company, monthName) {
   text(L, 736, `Salary slip for ${monthName}`, 13, true);
   line(724);
   const joined = new Date(s.joining_date + 'T00:00:00Z').toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
-  const info = [['Name', s.name], ['Employee code', s.emp_code], ['Designation', s.designation], ['Department', s.department], ['Joined', joined], ['PAN', s.pan],
-    ['Days in month', s.days], ['Unpaid days', n(s.unpaid_days)], ['Paid days', n(s.paid_days)], ['Bank account', s.account_number && `Ending ${s.account_number.slice(-4)}`], ['PF number (UAN)', s.uan], ['ESI number', s.esi_number]];
-  info.forEach(([k, v], i) => { const x = i < 6 ? L : M, y = 704 - (i % 6) * 17; text(x, y, k, 9, false, true); text(x + 92, y, v || '-', 9.5); });
+  const info = [['Name', s.name], ['Employee code', s.emp_code], ['Designation', s.designation], ['Department', s.department], ['Joined', joined],
+    ['Days in month', s.days], ['Unpaid days', n(s.unpaid_days)], ['Paid days', n(s.paid_days)], ['Bank account', s.account_number && `Ending ${s.account_number.slice(-4)}`], ['PAN', s.pan]];
+  info.forEach(([k, v], i) => { const x = i < 5 ? L : M, y = 704 - (i % 5) * 17; text(x, y, k, 9, false, true); text(x + 92, y, v === 0 ? 0 : v || '-', 9.5); });
 
-  let y = 586;
+  let y = 603;
   const block = (x, end, title, rows) => { text(x, y, title, 10.5, true); rows.forEach(([k, v], i) => { text(x, y - 22 - i * 17, k, 9.5); right(end, y - 22 - i * 17, v, 9.5); }); };
   const e = earnings(s), c = cuts(s);
   line(y + 16); block(L, M - 24, 'Earnings (Rs.)', e); block(M, R, 'Deductions (Rs.)', c);

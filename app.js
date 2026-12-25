@@ -156,7 +156,7 @@ const pages = {
       <p>${final ? html`<span class="good">Finalised on ${date(new Date(final).toLocaleDateString('en-CA', { timeZone: tz() }), { day: 'numeric', month: 'short', year: 'numeric' })}.</span> Employees can see their slips.`
         : `Draft. Employees cannot see it yet. ${ended ? 'Check each person, then finalise.' : `You can finalise after ${date(monthEnd(payMonth), { day: 'numeric', month: 'long' })}.`}`}</p>
       ${!final && settings.attendance_from > m ? html`<p class="warn">Attendance is counted from ${date(settings.attendance_from, { day: 'numeric', month: 'short', year: 'numeric' })}. Earlier days are paid in full.</p>` : ''}
-      <div class="stats money"><div><b>${rows.length}</b><span>Employees</span></div><div><b>${rs(sum('net'))}</b><span>Net pay</span></div><div><b>${rs(sum('total_deductions'))}</b><span>Deductions</span></div><div><b>${rs(sum('employer_pf') + sum('employer_esi'))}</b><span>Company PF and ESI</span></div></div>
+      <div class="stats money"><div><b>${rows.length}</b><span>Employees</span></div><div><b>${rs(sum('net'))}</b><span>Net pay</span></div><div><b>${rs(sum('total_deductions'))}</b><span>Deductions</span></div></div>
       ${rows.length || without.length ? html`<ul class="list">${rows.map(r => html`<li class="row"><div class="grow"><b>${r.name}</b><p class="small muted">${num(r.paid_days)} of ${r.days} days paid</p>${notes(r) ? html`<p class="small warn">${notes(r)}</p>` : ''}</div>
         <b>${rs(r.net)}</b><button class="btn" data-do="slip" data-key="${r.employee_id + r.month}">Open</button></li>`)}
         ${without.map(p => html`<li class="row"><div class="grow"><b>${p.name}</b><p class="small warn">No salary set, so not included</p></div><button class="btn" data-do="salary" data-id="${p.id}">Set salary</button></li>`)}</ul>` : ''}
@@ -196,13 +196,7 @@ const pages = {
         <p class="small muted">Working less than the half-day hours counts as absent. Changes also apply to past months, so download old reports first.</p>
         <button class="btn main">Save hours</button></form>
       <form class="card stack" data-form="paySettings"><h2>Payroll</h2><div class="fields">
-        <label>Company address on salary slips<input name="company_address" maxlength="100" value="${s.company_address}"></label>
-        <label>PF from employee (%)<input type="number" step="0.01" min="0" max="100" name="pf_percent" value="${num(s.pf_percent)}" required></label>
-        <label>PF from company (%)<input type="number" step="0.01" min="0" max="100" name="employer_pf_percent" value="${num(s.employer_pf_percent)}" required></label>
-        <label>PF salary limit (₹)<input type="number" min="0" name="pf_ceiling" value="${num(s.pf_ceiling)}" required></label>
-        <label>ESI from employee (%)<input type="number" step="0.01" min="0" max="100" name="esi_percent" value="${num(s.esi_percent)}" required></label>
-        <label>ESI from company (%)<input type="number" step="0.01" min="0" max="100" name="employer_esi_percent" value="${num(s.employer_esi_percent)}" required></label></div>
-        <p class="small muted">PF and ESI are taken only from people who have them switched on in Staff > Salary. Finalised months do not change.</p>
+        <label>Company address on salary slips<input name="company_address" maxlength="100" value="${s.company_address}"></label></div>
         <button class="btn main">Save payroll settings</button></form>
       <form class="card stack" data-form="leaveTypes"><h2>Yearly leave for everyone</h2><div class="fields">${types.filter(t => t.has_balance).map(t =>
         html`<label>${t.name} (${t.code})<input type="number" step="0.5" min="0" name="${t.code}" value="${num(t.yearly_days)}" required></label>`)}</div>
@@ -351,6 +345,9 @@ function staffForm(id) {
 }
 
 // ---------- Pay ----------
+// LSR's salary structure: 50% basic, 33% other allowance, and HRA is whatever is left (17%). No PF, ESI or LWF.
+const split = total => { const basic = Math.round(total * .5), other = Math.round(total * .33); return { basic, hra: total - basic - other, other }; };
+const splitText = total => { if (!(total > 0)) return 'Basic 50%, HRA 17%, Other Allowance 33%.'; const s = split(total); return `Basic ${rs(s.basic)}, HRA ${rs(s.hra)}, Other Allowance ${rs(s.other)}.`; };
 const slips = new Map(); // slips shown on screen
 const slipFile = s => new File([payslipPdf(s, settings, monthName(s.month))], `Salary-slip-${s.month.slice(0, 7)}-${s.name.replace(/[^\w]+/g, '-')}.pdf`, { type: 'application/pdf' });
 const editPay = id => isHr() && (me.role === 'admin' || (id !== me.id && people.find(p => p.id === id)?.role !== 'admin'));
@@ -373,20 +370,19 @@ async function openSlip(emp, m) { // after a change: fetch the new figures
 async function salaryDialog(id) {
   const [history, [bank = {}]] = await Promise.all([api.rpc('salary_history', { p_employee: id }), api.rpc('get_pay_details', { p_employee: id })]);
   const now = history[0], edit = editPay(id), p = people.find(x => x.id === id), total = h => num(h.basic) + num(h.hra) + num(h.conveyance) + num(h.other);
-  const money = (name, label) => html`<label>${label}<input type="number" min="0" step="1" name="${name}" value="${now ? num(now[name]) : ''}" ${name === 'basic' ? 'required' : ''}></label>`;
   open(html`<div class="stack"><div><h1>Salary: ${p.name}</h1><p class="muted">Only HR and Admin can see this.</p></div>
-    ${history.map(h => html`<div class="row"><span class="grow"><b>${rs(total(h))}</b> a month from ${monthName(h.effective_from)}<br><span class="small muted">${[h.pf && 'PF', h.esi && 'ESI', num(h.tds) && `TDS ${rs(h.tds)}`].filter(Boolean).join(', ') || 'No PF, ESI or TDS'}</span></span>
+    ${history.map(h => html`<div class="row"><span class="grow"><b>${rs(total(h))}</b> a month from ${monthName(h.effective_from)}<br><span class="small muted">Basic ${rs(h.basic)}, HRA ${rs(h.hra)}, Other Allowance ${rs(h.other)}${num(h.tds) ? `. TDS ${rs(h.tds)}` : ''}</span></span>
       ${edit ? html`<button class="btn" data-do="removeSalary" data-id="${id}" data-from="${h.effective_from}">Remove</button>` : ''}</div>`)}
     ${edit ? html`<form class="stack" data-form="salary" data-id="${id}"><h2>${now ? 'Change salary' : 'Set salary'}</h2><div class="fields">
       <label>Applies from<input type="month" name="from" value="${now || p.joining_date > today() ? (now ? today() : p.joining_date).slice(0, 7) : [p.joining_date, settings.attendance_from].sort()[1].slice(0, 7)}" required></label>
-      ${money('basic', 'Basic a month (₹)')}${money('hra', 'House rent allowance (₹)')}${money('conveyance', 'Conveyance (₹)')}${money('other', 'Other allowance (₹)')}${money('tds', 'TDS a month (₹)')}</div>
-      <label class="check"><input type="checkbox" name="pf" ${now?.pf ? 'checked' : ''}>Deduct PF</label><label class="check"><input type="checkbox" name="esi" ${now?.esi ? 'checked' : ''}>Deduct ESI (usually for salaries up to ₹21,000)</label>
-      <p class="small muted">Ask your accountant for the TDS amount. For a raise, choose the month it starts and the older months stay as they were.</p><button class="btn main">Save salary</button></form>
-    <form class="stack" data-form="payDetails" data-id="${id}"><h2>Bank and ID numbers</h2><div class="fields">
+      <label>Total salary a month (₹)<input type="number" min="1" step="1" name="total" data-input="total" value="${now ? total(now) : ''}" required></label>
+      <label>TDS a month (₹)<input type="number" min="0" step="1" name="tds" value="${now ? num(now.tds) : 0}"></label></div>
+      <p id="split" aria-live="polite">${splitText(now ? total(now) : 0)}</p>
+      <p class="small muted">Leave TDS at 0 if none is due. For a raise, choose the month it starts and the older months stay as they were.</p><button class="btn main">Save salary</button></form>
+    <form class="stack" data-form="payDetails" data-id="${id}"><h2>Bank details and PAN</h2><div class="fields">
       <label>Name on the account<input name="account_name" value="${bank.account_name}"></label><label>Account number<input name="account_number" inputmode="numeric" pattern="[0-9A-Za-z ]{6,24}" value="${bank.account_number}"></label>
       <label>IFSC (11 characters)<input name="ifsc" pattern="[A-Za-z]{4}0[A-Za-z0-9]{6}" value="${bank.ifsc}"></label><label>Bank name<input name="bank_name" value="${bank.bank_name}"></label>
-      <label>PAN<input name="pan" pattern="[A-Za-z]{5}[0-9]{4}[A-Za-z]" value="${bank.pan}"></label><label>PF number (UAN, 12 digits)<input name="uan" inputmode="numeric" pattern="[0-9 ]{12,15}" value="${bank.uan}"></label>
-      <label>ESI number<input name="esi_number" value="${bank.esi_number}"></label></div><button class="btn">Save bank details</button></form>`
+      <label>PAN<input name="pan" pattern="[A-Za-z]{5}[0-9]{4}[A-Za-z]" value="${bank.pan}"></label></div><button class="btn">Save bank details</button></form>`
       : html`<p>${id === me.id ? 'Ask an admin to change your own pay.' : 'Only an admin can change this.'}</p>`}${closeBtn}</div>`);
 }
 
@@ -509,8 +505,8 @@ const actions = {
   },
   async payExcel() {
     const rows = await api.rpc('payroll', { p_month: payMonth + '-01' }), add = (r, k) => r[k].reduce((t, i) => t + num(i.amount), 0);
-    const cols = [['Code', r => r.emp_code], ['Name', r => r.name], ['Department', r => r.department], ['Days', r => r.days], ['Paid days', r => num(r.paid_days)], ['Monthly salary', r => num(r.monthly)], ['Basic', r => num(r.basic)], ['HRA', r => num(r.hra)], ['Conveyance', r => num(r.conveyance)], ['Other', r => num(r.other)], ['Additions', r => add(r, 'additions')],
-      ['PF', r => num(r.pf)], ['ESI', r => num(r.esi)], ['TDS', r => num(r.tds)], ['Other deductions', r => add(r, 'deductions')], ['Net pay', r => num(r.net)], ['Company PF', r => num(r.employer_pf)], ['Company ESI', r => num(r.employer_esi)], ['PAN', r => r.pan], ['UAN', r => r.uan], ['ESI number', r => r.esi_number]];
+    const cols = [['Code', r => r.emp_code], ['Name', r => r.name], ['Department', r => r.department], ['Days', r => r.days], ['Paid days', r => num(r.paid_days)], ['Monthly salary', r => num(r.monthly)], ['Basic', r => num(r.basic)], ['HRA', r => num(r.hra)], ['Other Allowance', r => num(r.other)], ['Additions', r => add(r, 'additions')],
+      ['TDS', r => num(r.tds)], ['Other deductions', r => add(r, 'deductions')], ['Net pay', r => num(r.net)], ['PAN', r => r.pan]];
     await saveSheet(`Payroll-${payMonth}${rows[0]?.finalised_at ? '' : '-draft'}.xlsx`, 'Payroll', [cols.map(c => c[0]), ...rows.map(r => cols.map(c => c[1](r)))]);
   },
   async removeHoliday(b) { await api.remove('holidays', 'day', b.id); await render(); },
@@ -579,18 +575,19 @@ const forms = {
     settings = await api.update('settings', 'id', 1, row); toast('Hours saved');
   },
   async paySettings(f) {
-    settings = await api.update('settings', 'id', 1, Object.fromEntries([...f].map(([k, v]) => [k, k === 'company_address' ? v.trim() || null : +v]))); toast('Payroll settings saved');
+    settings = await api.update('settings', 'id', 1, { company_address: f.get('company_address').trim() || null }); toast('Payroll settings saved');
   },
   async payItem(f, d) {
     await api.rpc('add_pay_item', { p_employee: d.emp, p_month: d.month, p_label: f.get('label'), p_amount: +f.get('sign') * +f.get('amount') });
     await openSlip(d.emp, d.month);
   },
   async salary(f, d) {
-    await api.rpc('set_salary', { p_employee: d.id, p_from: f.get('from') + '-01', ...Object.fromEntries(['basic', 'hra', 'conveyance', 'other', 'tds'].map(k => ['p_' + k, +f.get(k)])), p_pf: f.has('pf'), p_esi: f.has('esi') });
+    const s = split(+f.get('total'));
+    await api.rpc('set_salary', { p_employee: d.id, p_from: f.get('from') + '-01', p_basic: s.basic, p_hra: s.hra, p_conveyance: 0, p_other: s.other, p_pf: false, p_esi: false, p_tds: +f.get('tds') });
     toast('Salary saved'); await render(); await salaryDialog(d.id);
   },
   async payDetails(f, d) {
-    await api.rpc('set_pay_details', { p_employee: d.id, ...Object.fromEntries([...f].map(([k, v]) => ['p_' + k, v])) }); toast('Bank details saved'); await render();
+    await api.rpc('set_pay_details', { p_employee: d.id, ...Object.fromEntries([...f].map(([k, v]) => ['p_' + k, v])), p_uan: '', p_esi_number: '' }); toast('Bank details saved'); await render();
   },
   async leaveTypes(f) { for (const [code, v] of f) await api.update('leave_types', 'code', code, { yearly_days: +v }); toast('Leave saved'); },
   async holiday(f) { await api.upsert('holidays', { day: f.get('day'), name: f.get('name').trim() }); toast('Holiday added'); await render(); },
@@ -625,6 +622,7 @@ async function run(el, fn) {
 document.addEventListener('click', e => { const b = e.target.closest('[data-do]'); if (b) run(b, () => actions[b.dataset.do]({ ...b.dataset })); });
 document.addEventListener('submit', e => { const f = e.target.closest('[data-form]'); if (!f) return; e.preventDefault(); const data = new FormData(f); run(e.submitter, () => forms[f.dataset.form](data, f.dataset, f)); });
 document.addEventListener('change', e => { const c = e.target.dataset.change; if (c) run(null, () => changes[c](e.target)); });
+document.addEventListener('input', e => { if (e.target.dataset.input === 'total') $('#split').textContent = splitText(Math.round(+e.target.value)); });
 addEventListener('hashchange', () => { if (me) run(null, render); });
 
 // ---------- Start ----------
