@@ -1,0 +1,468 @@
+import { api, mode } from './api.js';
+
+const $ = s => document.querySelector(s);
+const app = $('#app'), dialog = $('#dialog');
+
+// ---------- Safe HTML: every value is escaped unless it is itself made by html`` ----------
+class Safe { constructor(s) { this.s = s; } toString() { return this.s; } }
+const esc = v => v instanceof Safe ? v.s : Array.isArray(v) ? v.map(esc).join('') : v == null || v === false ? ''
+  : String(v).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+const html = (parts, ...vals) => new Safe(parts.reduce((out, p, i) => out + esc(vals[i - 1]) + p));
+
+// ---------- State and dates ----------
+let me, settings, people = [];
+let month, teamTab = 'today';
+const isHr = () => ['admin', 'hr'].includes(me.role);
+const leads = () => isHr() || people.some(p => p.manager_id === me.id);
+const tz = () => settings.timezone;
+const today = () => new Date().toLocaleDateString('en-CA', { timeZone: tz() });
+const time = t => t ? new Date(t).toLocaleTimeString('en-IN', { timeZone: tz(), hour: 'numeric', minute: '2-digit' }) : '–';
+const time24 = t => t ? new Date(t).toLocaleTimeString('en-GB', { timeZone: tz(), hour: '2-digit', minute: '2-digit' }) : '';
+const date = (d, o = { day: 'numeric', month: 'short', weekday: 'short' }) => new Date(d + 'T00:00:00Z').toLocaleDateString('en-IN', { ...o, timeZone: 'UTC' });
+const monthEnd = m => new Date(Date.UTC(+m.slice(0, 4), +m.slice(5), 0)).toISOString().slice(0, 10);
+const range = (a, b) => a === b ? date(a) : `${date(a)} to ${date(b)}`;
+const nameOf = id => people.find(p => p.id === id)?.name ?? 'Unknown';
+const num = n => Number(n);
+const STATUS = {
+  P: ['Present', 'good'], HD: ['Half day', 'warn'], A: ['Absent', 'bad'], MP: ['No clock-out', 'warn'], IN: ['Working', 'good'], L: ['Leave', ''],
+  HL: ['Half-day leave', ''], HA: ['Half leave, half absent', 'bad'], H: ['Holiday', 'muted'], WO: ['W/O', 'muted'], '': ['Not in yet', 'muted'],
+};
+const tag = r => html`<span class="tag ${STATUS[r.status][1]}">${STATUS[r.status][0]}${r.leave_code ? ` (${r.leave_code})` : ''}</span>${r.late ? html` <span class="tag warn">Late</span>` : ''}`;
+const report = (from, to) => api.rpcAll('attendance_report', { p_from: from, p_to: to });
+
+function toast(text) { $('#toast').textContent = text; clearTimeout(toast.t); toast.t = setTimeout(() => $('#toast').textContent = '', 5000); }
+function open(content) { dialog.innerHTML = content; if (!dialog.open) dialog.showModal(); }
+const closeBtn = html`<button type="button" class="btn" data-do="close">Close</button>`;
+
+// ---------- Screens ----------
+function loginScreen() {
+  app.innerHTML = html`<form class="login" data-form="login">
+    <img src="./icon-192.png" alt=""><div><h1>LSR HRMS</h1><p class="muted">Sign in with the email HR registered for you.</p></div>
+    <label>Email<input name="email" type="email" autocomplete="username" required></label>
+    <label>Password<input name="password" type="password" autocomplete="current-password" required></label>
+    <button class="btn main">Sign in</button>
+    <p class="small muted">Forgot your password? Ask HR to reset it.</p>
+    ${mode === 'demo' ? html`<p class="small muted">Demo: admin@demo.test, hr@demo.test, manager@demo.test or sales1@demo.test. Password: demo1234</p>` : ''}
+  </form>`;
+}
+
+function passwordScreen() {
+  app.innerHTML = html`<form class="login" data-form="password"><div><h1>Choose your own password</h1>
+    <p class="muted">The one HR gave you is temporary. Use at least 10 characters.</p></div>
+    <label>New password<input name="password" type="password" minlength="10" autocomplete="new-password" required></label>
+    <label>Type it again<input name="again" type="password" minlength="10" autocomplete="new-password" required></label>
+    <button class="btn main">Save password</button></form>`;
+}
+
+const pages = {
+  async home() {
+    const d = today(), year = +d.slice(0, 4);
+    const [rows, balance, requests] = await Promise.all([
+      report(d, d), api.rpc('leave_balance', { p_employee: me.id, p_year: year }), leads() ? api.list('leave_requests', 'created_at', true) : []]);
+    const mine = rows.find(r => r.employee_id === me.id);
+    const team = rows.filter(r => r.employee_id !== me.id);
+    const waiting = requests.filter(r => r.status === 'pending' && r.employee_id !== me.id).length;
+    const n = s => team.filter(r => s.includes(r.status)).length;
+    return html`<div><h1>Hello, ${me.name}</h1><p class="muted">${date(d, { weekday: 'long', day: 'numeric', month: 'long' })}</p></div>
+      <section class="card punch stack">
+        <div class="row"><div class="grow"><p class="muted small">Clock in</p><time>${time(mine?.in_at)}</time></div>
+          <div class="grow"><p class="muted small">Clock out</p><time>${time(mine?.out_at)}</time></div></div>
+        ${mine?.out_at ? html`<p>Done for today. You worked ${num(mine.hours).toFixed(1)} hours.</p>`
+          : html`<button class="btn gold big" data-do="punch" data-kind="${mine?.in_at ? 'out' : 'in'}">${mine?.in_at ? 'Clock out' : 'Clock in'}</button>
+          <p class="muted small">Takes a selfie and your location at this moment only.</p>`}
+      </section>
+      ${leads() ? html`<section class="stack"><h2>Team today</h2><div class="stats">
+        <div><b>${team.filter(r => r.in_at).length}</b><span>Came in</span></div><div><b>${team.filter(r => r.late).length}</b><span>Late</span></div>
+        <div><b>${n(['L', 'HL', 'HA'])}</b><span>On leave</span></div><div><b>${n([''])}</b><span>Not in yet</span></div></div>
+        ${waiting ? html`<a class="btn" href="#team" data-do="approvals">${waiting} leave request${waiting > 1 ? 's' : ''} waiting for you</a>` : ''}</section>` : ''}
+      <section class="stack"><h2>Leave left in ${year}</h2>${balanceTiles(balance)}</section>
+      ${installed() ? '' : html`<section class="card row"><p class="grow">Add this app to your home screen to open it in one tap.</p><button class="btn" data-do="install">Show me how</button></section>`}`;
+  },
+
+  async attendance() {
+    const rows = (await report(month + '-01', monthEnd(month))).filter(r => r.employee_id === me.id && r.day <= today());
+    return html`<div class="row"><h1 class="grow">My attendance</h1>${monthPicker()}</div>${tiles(rows)}
+      ${rows.length ? html`<ul class="list">${rows.toReversed().map(r => dayRow(r, date(r.day)))}</ul>` : html`<p class="muted">Nothing recorded for this month.</p>`}
+      <p class="muted small">Something wrong? Tell HR the date and the correct time.</p>`;
+  },
+
+  async leave() {
+    const year = +today().slice(0, 4);
+    const [balance, all, holidays] = await Promise.all([
+      api.rpc('leave_balance', { p_employee: me.id, p_year: year }), api.list('leave_requests', 'from_day', true), api.list('holidays', 'day')]);
+    const mine = all.filter(r => r.employee_id === me.id), next = holidays.filter(h => h.day >= today());
+    return html`<div class="row"><h1 class="grow">Leave</h1><button class="btn main" data-do="applyLeave">Apply for leave</button></div>
+      ${balanceTiles(balance)}
+      <section class="stack"><h2>My requests</h2>${mine.length ? html`<ul class="list">${mine.map(r => html`<li class="row"><div class="grow">
+        <b>${range(r.from_day, r.to_day)}</b><p class="small muted">${r.code}, ${num(r.days)} day(s). ${r.reason}${r.decision_note ? `. Reply: ${r.decision_note}` : ''}</p></div>
+        ${leaveTag(r)}${r.status === 'pending' ? html`<button class="btn" data-do="cancelLeave" data-id="${r.id}">Withdraw</button>` : ''}</li>`)}</ul>`
+        : html`<p class="muted">You have not applied for any leave yet.</p>`}</section>
+      <section class="stack"><h2>Upcoming holidays</h2>${next.length ? html`<ul class="list">${next.map(h => html`<li class="row"><span class="grow">${h.name}</span><span class="muted">${date(h.day, { day: 'numeric', month: 'short', year: 'numeric', weekday: 'short' })}</span></li>`)}</ul>`
+        : html`<p class="muted">HR has not added upcoming holidays yet.</p>`}</section>`;
+  },
+
+  async team() {
+    const tabs = html`<div class="row">${[['today', 'Today'], ['approvals', 'Leave'], ['month', 'Monthly report']].map(([k, t]) =>
+      html`<button class="btn ${teamTab === k ? 'main' : ''}" data-do="tab" data-tab="${k}" aria-pressed="${teamTab === k}">${t}</button>`)}</div>`;
+    const others = p => p.employee_id !== me.id || me.role === 'admin';
+    if (teamTab === 'today') {
+      const rows = await report(today(), today());
+      return html`<h1>Team</h1>${tabs}<ul class="list">${rows.map(r => dayRow(r, r.name))}</ul>`;
+    }
+    if (teamTab === 'approvals') {
+      const all = (await api.list('leave_requests', 'from_day', true)).filter(others);
+      const wait = all.filter(r => r.status === 'pending'), done = all.filter(r => r.status !== 'pending').slice(0, 50);
+      const line = r => html`<b>${nameOf(r.employee_id)}</b><p class="small">${range(r.from_day, r.to_day)}: ${r.code}, ${num(r.days)} day(s)${r.half_day ? ', half day' : ''}</p><p class="small muted">${r.reason}</p>`;
+      return html`<h1>Team</h1>${tabs}<section class="stack"><h2>Waiting for a decision</h2>${wait.length ? html`<ul class="list">${wait.map(r => html`<li class="row"><div class="grow">${line(r)}</div>
+        <button class="btn" data-do="decide" data-id="${r.id}" data-yes="">Reject</button><button class="btn main" data-do="decide" data-id="${r.id}" data-yes="1">Approve</button></li>`)}</ul>` : html`<p class="muted">No requests are waiting.</p>`}</section>
+        ${done.length ? html`<section class="stack"><h2>Decided</h2><ul class="list">${done.map(r => html`<li class="row"><div class="grow">${line(r)}</div>${leaveTag(r)}
+        ${isHr() && r.status === 'approved' ? html`<button class="btn" data-do="cancelLeave" data-id="${r.id}">Cancel leave</button>` : ''}</li>`)}</ul></section>` : ''}`;
+    }
+    const sums = summarise(await report(month + '-01', monthEnd(month)));
+    return html`<h1>Team</h1>${tabs}<div class="row">${monthPicker()}<button class="btn main" data-do="excel">Download Excel</button></div>
+      <div class="scroll"><table><thead><tr><th>Name</th>${COLS.map(c => html`<th class="n">${c[0]}</th>`)}</tr></thead><tbody>${sums.map(s => html`<tr>
+      <th><button class="btn" data-do="person" data-id="${s.id}">${s.name}</button></th>${COLS.map(c => html`<td class="n">${c[1](s)}</td>`)}</tr>`)}</tbody></table></div>
+      <p class="muted small">Choose a name to see each day.</p>`;
+  },
+
+  async staff() {
+    const sorted = people.toSorted((a, b) => b.active - a.active || a.name.localeCompare(b.name));
+    return html`<div class="row"><h1 class="grow">Staff</h1><a class="btn" href="#settings">Settings</a><button class="btn main" data-do="editStaff">Add employee</button></div>
+      <ul class="list">${sorted.map(p => html`<li class="row"><div class="grow"><b>${p.name}</b> <span class="muted small">${p.emp_code}</span>
+        <p class="small muted">${[p.designation, p.department].filter(Boolean).join(', ')}</p></div>
+        ${!p.active ? html`<span class="tag muted">Inactive</span>` : !p.user_id ? html`<span class="tag warn">No login yet</span>` : ''}
+        <button class="btn" data-do="viewStaff" data-id="${p.id}">Open</button></li>`)}</ul>`;
+  },
+
+  async settings() {
+    const [types, holidays] = await Promise.all([api.list('leave_types', 'code'), api.list('holidays', 'day')]);
+    const s = settings;
+    return html`<h1>Settings</h1>
+      <form class="card stack" data-form="settings"><h2>Working hours</h2><div class="fields">
+        <label>Office start<input type="time" name="shift_start" value="${s.shift_start.slice(0, 5)}" required></label>
+        <label>Late after (minutes)<input type="number" name="grace_minutes" min="0" max="240" value="${s.grace_minutes}" required></label>
+        <label>Hours for a full day<input type="number" step="0.25" min="1" max="16" name="full_day_hours" value="${s.full_day_hours}" required></label>
+        <label>Hours for a half day<input type="number" step="0.25" min="0.5" max="12" name="half_day_hours" value="${s.half_day_hours}" required></label>
+        <label>Count attendance from<input type="date" name="attendance_from" value="${s.attendance_from}" required></label>
+        <label>Weekly off<select name="week_off">${weekdays(s.week_off)}</select></label>
+        <label>Delete selfies after (days)<input type="number" min="30" name="selfie_days" value="${s.selfie_days}" required></label></div>
+        <p class="small muted">Working less than the half-day hours counts as absent. Changes also apply to past months, so download old reports first.</p>
+        <button class="btn main">Save hours</button></form>
+      <form class="card stack" data-form="leaveTypes"><h2>Yearly leave for everyone</h2><div class="fields">${types.filter(t => t.has_balance).map(t =>
+        html`<label>${t.name} (${t.code})<input type="number" step="0.5" min="0" name="${t.code}" value="${num(t.yearly_days)}" required></label>`)}</div>
+        <p class="small muted">To give one person a different number, open them in Staff.</p><button class="btn main">Save leave</button></form>
+      <section class="card stack"><h2>Holidays</h2><form class="fields" data-form="holiday"><label>Date<input type="date" name="day" required></label>
+        <label>Name<input name="name" maxlength="80" required></label><button class="btn main">Add holiday</button></form>
+        ${holidays.map(h => html`<div class="row"><span class="grow">${h.name}</span><span class="muted">${date(h.day, { day: 'numeric', month: 'short', year: 'numeric' })}</span>
+        <button class="btn" data-do="removeHoliday" data-id="${h.day}" aria-label="Remove ${h.name}">Remove</button></div>`)}</section>`;
+  },
+};
+
+// ---------- Shared pieces ----------
+const COLS = [['Present', s => s.P], ['Half day', s => s.HD], ['Absent', s => s.A], ['Leave', s => s.L], ['Late', s => s.late], ['No clock-out', s => s.MP], ['Holiday', s => s.H], ['W/O', s => s.WO], ['Hours', s => s.hours.toFixed(1)]];
+function summarise(rows) {
+  const by = new Map();
+  for (const r of rows) {
+    if (!by.has(r.employee_id)) by.set(r.employee_id, { id: r.employee_id, code: r.emp_code, name: r.name, department: r.department, P: 0, HD: 0, A: 0, L: 0, MP: 0, H: 0, WO: 0, late: 0, hours: 0 });
+    const s = by.get(r.employee_id);
+    if (r.status === 'HL') { s.L += .5; s.P += .5; } else if (r.status === 'HA') { s.L += .5; s.A += .5; } else if (r.status in s) s[r.status]++;
+    if (r.late) s.late++;
+    s.hours += num(r.hours ?? 0);
+  }
+  return [...by.values()];
+}
+const tiles = rows => { const s = summarise(rows)[0]; return s ? html`<div class="stats">${COLS.slice(0, 6).map(c => html`<div><b>${c[1](s)}</b><span>${c[0]}</span></div>`)}</div>` : ''; };
+const balanceTiles = b => html`<div class="stats">${b.filter(x => x.has_balance).map(x => html`<div><b>${num(x.allowed) - num(x.used)}</b><span>${x.name}${num(x.pending) ? ` (${num(x.pending)} waiting)` : ''}</span></div>`)}</div>`;
+const leaveTag = r => html`<span class="tag ${{ approved: 'good', rejected: 'bad', pending: 'warn' }[r.status] ?? 'muted'}">${r.status[0].toUpperCase() + r.status.slice(1)}</span>`;
+const monthPicker = () => html`<label>Month<input type="month" data-change="month" value="${month}" max="${today().slice(0, 7)}"></label>`;
+const weekdays = (v, blank) => html`${blank ? html`<option value="">${blank}</option>` : ''}${['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'].map((d, i) => html`<option value="${i}" ${v === i ? 'selected' : ''}>${d}</option>`)}`;
+const seen = new Map(); // rows shown on screen, so the details dialog need not fetch again
+function dayRow(r, title) {
+  const key = r.employee_id + r.day; seen.set(key, r);
+  return html`<li class="row"><div class="grow"><b>${title}</b><p class="small muted">${r.in_at ? `${time(r.in_at)} to ${time(r.out_at)}${r.hours ? `, ${num(r.hours).toFixed(1)} h` : ''}` : ''}${r.edited ? ' Corrected by HR' : ''}</p></div>${tag(r)}
+    ${r.in_at || isHr() ? html`<button class="btn" data-do="day" data-key="${key}">Details</button>` : ''}</li>`;
+}
+const place = (la, ln, acc) => la == null ? 'No location' : html`<a href="https://maps.google.com/?q=${la},${ln}" target="_blank" rel="noreferrer">Open map</a> (within ${Math.round(acc ?? 0)} m)`;
+
+async function jpeg(source, w, h, max, quality) {
+  const k = Math.min(1, max / Math.max(w, h)), c = document.createElement('canvas');
+  c.width = Math.round(w * k); c.height = Math.round(h * k);
+  c.getContext('2d').drawImage(source, 0, 0, c.width, c.height);
+  return new Promise(done => c.toBlob(done, 'image/jpeg', quality));
+}
+
+async function excel() {
+  const rows = await report(month + '-01', monthEnd(month)), sums = summarise(rows);
+  if (!window.XLSX) await new Promise((ok, no) => { const s = document.createElement('script'); s.src = './vendor/xlsx.js'; s.onload = ok; s.onerror = () => no(new Error('Could not load the Excel tool')); document.head.append(s); });
+  const X = window.XLSX, book = X.utils.book_new();
+  const add = (name, data, widths) => { const s = X.utils.aoa_to_sheet(data); s['!cols'] = widths.map(wch => ({ wch })); X.utils.book_append_sheet(book, s, name); };
+  const days = Array.from({ length: +monthEnd(month).slice(8) }, (_, i) => `${month}-${String(i + 1).padStart(2, '0')}`);
+  const at = new Map(rows.map(r => [r.employee_id + r.day, r]));
+  add('Summary', [['Code', 'Name', 'Department', ...COLS.map(c => c[0])], ...sums.map(s => [s.code, s.name, s.department, ...COLS.map(c => +c[1](s))])], [10, 24, 16, ...COLS.map(() => 12)]);
+  add('Register', [['Code', 'Name', ...days.map(d => +d.slice(8))], ...sums.map(s => [s.code, s.name, ...days.map(d => { const r = at.get(s.id + d); return r ? (r.status === 'WO' ? 'W/O' : r.status) + (r.late ? ' late' : '') : ''; })]),
+    [], ['Key', Object.entries(STATUS).filter(([k]) => k).map(([k, v]) => `${k === 'WO' ? 'W/O' : k} = ${k === 'WO' ? 'Week off' : v[0]}`).join(', ')]], [10, 24, ...days.map(() => 7)]);
+  add('Daily log', [['Date', 'Code', 'Name', 'Status', 'Late', 'In', 'Out', 'Hours', 'Leave', 'HR note'], ...rows.filter(r => r.day <= today()).map(r =>
+    [r.day, r.emp_code, r.name, STATUS[r.status][0], r.late ? 'Yes' : '', time24(r.in_at), time24(r.out_at), r.hours == null ? '' : num(r.hours), r.leave_code ?? '', r.note ?? ''])], [12, 10, 24, 16, 7, 8, 8, 8, 8, 30]);
+  X.writeFile(book, `Attendance-${month}.xlsx`);
+}
+
+// ---------- Punch ----------
+let stream;
+function stopCamera() { stream?.getTracks().forEach(t => t.stop()); stream = null; }
+dialog.addEventListener('close', stopCamera);
+const locate = () => new Promise((ok, no) => navigator.geolocation.getCurrentPosition(p => ok(p.coords), e => no(new Error(
+  e.code === 1 ? 'Location is blocked. Allow location for this app in your phone settings, then try again.' : 'Could not find your location. Turn on GPS, move near a window and try again.')),
+  { enableHighAccuracy: true, timeout: 20000, maximumAge: 0 }));
+
+async function punchDialog(kind) {
+  if (!me.consent_at) {
+    return open(html`<div class="stack"><h1>Before your first punch</h1>
+      <p>Each time you clock in or out, this app records the time, one selfie and your location at that moment. It does not track you in between.</p>
+      <p>Your manager and HR can see these. Selfies are deleted after ${settings.selfie_days} days. The attendance times are kept as work records.</p>
+      <div class="row">${closeBtn}<button class="btn main" data-do="accept" data-kind="${kind}">I understand and agree</button></div></div>`);
+  }
+  open(html`<div class="stack"><h1>${kind === 'in' ? 'Clock in' : 'Clock out'}</h1><video autoplay playsinline muted></video><p id="gps" class="small muted">Finding your location…</p>
+    <div class="row">${closeBtn}<button class="btn gold grow" id="snap" data-do="snap" data-kind="${kind}" disabled>Take selfie and ${kind === 'in' ? 'clock in' : 'clock out'}</button></div></div>`);
+  const video = dialog.querySelector('video');
+  try {
+    if (!navigator.mediaDevices?.getUserMedia) throw new Error('This browser cannot open the camera. Use Chrome on Android or Safari on iPhone.');
+    const [s, pos] = await Promise.all([
+      navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: { ideal: 640 } }, audio: false }).then(s => {
+        if (!video.isConnected || !dialog.open) { s.getTracks().forEach(t => t.stop()); return s; }
+        stream = s; video.srcObject = s; return s;
+      }, e => { throw new Error(e.name === 'NotAllowedError' ? 'Camera is blocked. Allow camera for this app in your phone settings, then try again.' : 'Could not open the camera. Close other apps using it and try again.'); }),
+      locate()]);
+    if (!video.isConnected) return;
+    video.pos = pos;
+    $('#gps').textContent = `Location found, accurate to ${Math.round(pos.accuracy)} m.`;
+    $('#snap').disabled = false;
+  } catch (e) {
+    if (video.isConnected) { stopCamera(); $('#gps').className = 'bad'; $('#gps').textContent = e.message; }
+  }
+}
+
+// ---------- Staff ----------
+const KINDS = ['PAN', 'Aadhaar', 'Bank proof', 'Education proof', 'Other'];
+async function staffDialog(id) {
+  const p = people.find(x => x.id === id), year = +today().slice(0, 4);
+  const [docs, balance, photo] = await Promise.all([api.list('documents', 'created_at'), api.rpc('leave_balance', { p_employee: id, p_year: year }),
+    p.photo_path ? api.fileUrl('photos', p.photo_path).catch(() => null) : null]);
+  const locked = me.role !== 'admin' && (p.role === 'admin' || (p.role === 'hr' && p.id !== me.id));
+  open(html`<div class="stack"><div class="row">${photo ? html`<img class="photo" src="${photo}" alt="Photo of ${p.name}">` : ''}<div class="grow"><h1>${p.name}</h1>
+      <p class="muted">${p.emp_code}. ${p.designation ?? ''}</p><p class="small">${p.email}<br>${p.mobile ?? ''}</p>
+      <p class="small muted">Joined ${date(p.joining_date, { day: 'numeric', month: 'short', year: 'numeric' })}. Reports to ${p.manager_id ? nameOf(p.manager_id) : 'no one'}.</p></div></div>
+    <div class="row"><button class="btn" data-do="editStaff" data-id="${id}">Edit details</button>
+      ${p.active && !locked && id !== me.id ? html`<button class="btn" data-do="staffLogin" data-id="${id}">${p.user_id ? 'Reset password' : 'Create login'}</button>` : ''}
+      <label class="btn">${photo ? 'Change photo' : 'Add photo'}<input type="file" accept="image/*" hidden data-change="photo" data-id="${id}"></label></div>
+    <section class="stack"><h2>Documents (HR only)</h2>${docs.filter(d => d.employee_id === id).map(d => html`<div class="row"><span class="grow">${d.kind}</span>
+        <button class="btn" data-do="openDoc" data-path="${d.path}">Open</button><button class="btn danger" data-do="deleteDoc" data-id="${d.id}" data-path="${d.path}" data-emp="${id}" data-kind="${d.kind}">Delete</button></div>`)}
+      <form class="fields" data-form="doc" data-id="${id}"><label>Type<select name="kind">${KINDS.map(k => html`<option>${k}</option>`)}</select></label>
+        <label>File (PDF or photo, up to 5 MB)<input type="file" name="file" accept="application/pdf,image/jpeg,image/png" required></label><button class="btn">Upload</button></form></section>
+    <form class="stack" data-form="allowance" data-id="${id}"><h2>Leave allowed in ${year}</h2><div class="fields">${balance.filter(b => b.has_balance).map(b =>
+      html`<label>${b.name} (${num(b.used)} used)<input type="number" step="0.5" min="0" name="${b.code}" value="${num(b.allowed)}" data-was="${num(b.allowed)}" required></label>`)}</div><button class="btn">Save leave</button></form>
+    ${closeBtn}</div>`);
+}
+
+function staffForm(id) {
+  const p = people.find(x => x.id === id) ?? { role: 'employee', active: true, joining_date: today() };
+  const roles = me.role === 'admin' || ['admin', 'hr'].includes(p.role) ? ['employee', 'manager', 'hr', 'admin'] : ['employee', 'manager'];
+  open(html`<form class="stack" data-form="staff" data-id="${id ?? ''}"><h1>${id ? 'Edit details' : 'Add employee'}</h1><div class="fields">
+    <label>Full name<input name="name" value="${p.name}" required></label><label>Employee code<input name="emp_code" value="${p.emp_code}" required></label>
+    <label>Email (used to sign in)<input type="email" name="email" value="${p.email}" ${p.user_id ? 'readonly' : ''} required></label><label>Mobile<input type="tel" name="mobile" value="${p.mobile}"></label>
+    <label>Designation<input name="designation" value="${p.designation}"></label><label>Department<input name="department" value="${p.department}"></label>
+    <label>Joining date<input type="date" name="joining_date" value="${p.joining_date}" required></label>
+    <label>Reports to<select name="manager_id"><option value="">No one</option>${people.filter(x => x.active && x.id !== id).map(x => html`<option value="${x.id}" ${x.id === p.manager_id ? 'selected' : ''}>${x.name}</option>`)}</select></label>
+    <label>Weekly off<select name="week_off">${weekdays(p.week_off, 'Same as company')}</select></label>
+    <label>Access<select name="role">${roles.map(r => html`<option value="${r}" ${r === p.role ? 'selected' : ''}>${{ employee: 'Employee', manager: 'Manager', hr: 'HR', admin: 'Admin' }[r]}</option>`)}</select></label>
+    ${id ? html`<label>Last working day<input type="date" name="exit_date" value="${p.exit_date}"></label>` : ''}</div>
+    ${id && id !== me.id ? html`<label class="check"><input type="checkbox" name="active" ${p.active ? 'checked' : ''}>Can use the app (untick when someone leaves)</label>` : ''}
+    <div class="row">${closeBtn}<button class="btn main">Save</button></div></form>`);
+}
+
+// ---------- Actions ----------
+let installPrompt;
+addEventListener('beforeinstallprompt', e => { e.preventDefault(); installPrompt = e; });
+const installed = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone;
+const refreshPeople = async () => { people = await api.list('employees', 'name'); me = people.find(p => p.id === me.id); };
+
+const actions = {
+  close: () => dialog.close(),
+  approvals: () => { teamTab = 'approvals'; if (location.hash === '#team') return render(); location.hash = 'team'; },
+  tab: b => { teamTab = b.tab; return render(); },
+  punch: b => punchDialog(b.kind),
+  async accept(b) { await api.rpc('accept_notice', {}); await refreshPeople(); await punchDialog(b.kind); },
+  async snap(b) {
+    const v = dialog.querySelector('video');
+    if (!v.videoWidth) throw new Error('The camera is still starting. Try again in a second.');
+    const blob = await jpeg(v, v.videoWidth, v.videoHeight, 480, .6), { latitude, longitude, accuracy } = v.pos;
+    const path = `${me.id}/${today().slice(0, 7)}/${crypto.randomUUID()}.jpg`;
+    await api.upload('selfies', path, blob);
+    await api.rpc('punch', { p_lat: latitude, p_lng: longitude, p_accuracy: accuracy, p_selfie: path });
+    dialog.close(); toast(b.kind === 'in' ? 'Clocked in' : 'Clocked out'); await render();
+  },
+  async day(b) {
+    const r = seen.get(b.key);
+    const pic = p => p ? api.fileUrl('selfies', p).catch(() => null) : null;
+    const [i, o] = await Promise.all([pic(r.in_selfie), pic(r.out_selfie)]);
+    const side = (t, at, img, loc) => html`<div class="stack grow"><h2>${t}: ${time(at)}</h2>${img ? html`<img class="photo" src="${img}" alt="${t} selfie">` : html`<p class="small muted">No selfie</p>`}<p class="small">${loc}</p></div>`;
+    open(html`<div class="stack"><div><h1>${r.name}</h1><p class="muted">${date(r.day)}</p></div>${tag(r)}
+      ${r.in_at ? html`<div class="row">${side('In', r.in_at, i, place(r.in_lat, r.in_lng, r.in_accuracy))}${r.out_at ? side('Out', r.out_at, o, place(r.out_lat, r.out_lng, r.out_accuracy)) : ''}</div>` : ''}
+      ${r.note ? html`<p class="small">HR note: ${r.note}</p>` : ''}
+      ${isHr() && (r.employee_id !== me.id || me.role === 'admin') ? html`<form class="stack" data-form="correct" data-emp="${r.employee_id}" data-day="${r.day}"><h2>Correct this day</h2><div class="fields">
+        <label>In<input type="time" name="in" value="${time24(r.in_at)}" required></label><label>Out<input type="time" name="out" value="${time24(r.out_at)}"></label>
+        <label>Reason<input name="note" value="${r.note}" required></label></div><button class="btn">Save correction</button></form>` : ''}${closeBtn}</div>`);
+  },
+  async person(b) {
+    const rows = (await report(month + '-01', monthEnd(month))).filter(r => r.employee_id === b.id && r.day <= today());
+    open(html`<div class="stack"><h1>${nameOf(b.id)}</h1>${tiles(rows)}<ul class="list">${rows.map(r => dayRow(r, date(r.day)))}</ul>${closeBtn}</div>`);
+  },
+  excel,
+  async applyLeave() {
+    const types = await api.list('leave_types', 'code');
+    open(html`<form class="stack" data-form="leave"><h1>Apply for leave</h1><div class="fields">
+      <label>Type<select name="code">${types.map(t => html`<option value="${t.code}">${t.name}</option>`)}</select></label>
+      <label>From<input type="date" name="from" value="${today()}" required></label><label>To<input type="date" name="to" value="${today()}" required></label></div>
+      <label class="check"><input type="checkbox" name="half">Half day only</label><label>Reason<textarea name="reason" rows="2" maxlength="500" required></textarea></label>
+      <p class="small muted">Week offs and holidays inside your dates are not counted.</p><div class="row">${closeBtn}<button class="btn main">Send request</button></div></form>`);
+  },
+  async cancelLeave(b) { if (!confirm('Cancel this leave?')) return; await api.rpc('cancel_leave', { p_id: b.id }); toast('Leave cancelled'); await render(); },
+  async decide(b) {
+    const note = b.yes ? '' : prompt('Reason for rejecting (the employee will see this)');
+    if (note === null) return;
+    await api.rpc('decide_leave', { p_id: b.id, p_approve: !!b.yes, p_note: note }); toast(b.yes ? 'Leave approved' : 'Leave rejected'); await render();
+  },
+  viewStaff: b => staffDialog(b.id),
+  editStaff: b => staffForm(b.id),
+  async staffLogin(b) {
+    const p = people.find(x => x.id === b.id);
+    if (p.user_id && !confirm(`Reset the password for ${p.name}? The old one stops working.`)) return;
+    const r = await api.staffLogin(b.id); await refreshPeople();
+    open(html`<div class="stack"><h1>Login for ${p.name}</h1><p>Give these to them privately. The password is shown only once, and they must change it when they sign in.</p>
+      <p>Email: <code>${r.email}</code></p><p>Password: <code>${r.password}</code></p>${closeBtn}</div>`);
+    await render();
+  },
+  async openDoc(b) {
+    const tab = window.open('', '_blank'); // opened first, or phones block it as a pop-up
+    try { const url = await api.fileUrl('documents', b.path); if (tab) { tab.opener = null; tab.location = url; } else location.href = url; } catch (e) { tab?.close(); throw e; }
+  },
+  async deleteDoc(b) {
+    if (!confirm(`Permanently delete this ${b.kind}? It cannot be recovered.`)) return;
+    await api.removeFiles('documents', [b.path]); await api.remove('documents', 'id', b.id); toast('Document deleted'); await staffDialog(b.emp);
+  },
+  async removeHoliday(b) { await api.remove('holidays', 'day', b.id); await render(); },
+  async install() {
+    if (installPrompt) { installPrompt.prompt(); installPrompt = null; return; }
+    open(html`<div class="stack"><h1>Add to home screen</h1><h2>iPhone</h2><ol><li>Open this page in Safari.</li><li>Tap the Share button.</li><li>Choose Add to Home Screen, then Add.</li></ol>
+      <h2>Android</h2><ol><li>Open this page in Chrome.</li><li>Tap the three-dot menu.</li><li>Choose Install app or Add to Home screen.</li></ol>${closeBtn}</div>`);
+  },
+  account: () => open(html`<div class="stack"><h1>${me.name}</h1><p class="muted">${me.email}<br>${me.emp_code}. ${me.designation ?? ''}</p>
+    <button class="btn" data-do="install">Add to home screen</button><button class="btn" data-do="newPassword">Change password</button><button class="btn danger" data-do="logout">Sign out</button>${closeBtn}</div>`),
+  newPassword: () => { dialog.close(); passwordScreen(); },
+  async logout() { await api.logout(); location.hash = ''; location.reload(); },
+};
+
+const forms = {
+  async login(f) { await api.login(f.get('email').trim().toLowerCase(), f.get('password')); await start(); },
+  async password(f) {
+    if (f.get('password') !== f.get('again')) throw new Error('The two passwords do not match');
+    await api.changePassword(f.get('password')); await api.rpc('password_changed', {}); toast('Password saved'); await start();
+  },
+  async leave(f) {
+    await api.rpc('apply_leave', { p_code: f.get('code'), p_from: f.get('from'), p_to: f.get('to'), p_half: f.has('half'), p_reason: f.get('reason') });
+    dialog.close(); toast('Request sent'); await render();
+  },
+  async correct(f, d) {
+    await api.rpc('hr_set_attendance', { p_employee: d.emp, p_day: d.day, p_in: f.get('in'), p_out: f.get('out') || null, p_note: f.get('note') });
+    dialog.close(); toast('Attendance corrected'); await render();
+  },
+  async staff(f, d) {
+    const row = Object.fromEntries([...f].map(([k, v]) => [k, v.trim() || null]));
+    row.email = row.email.toLowerCase(); row.week_off = row.week_off === null ? null : +row.week_off;
+    if (d.id && d.id !== me.id) {
+      row.active = f.has('active');
+      if (!row.active && !row.exit_date) throw new Error('Enter the last working day');
+    }
+    const saved = d.id ? await api.update('employees', 'id', d.id, row) : await api.insert('employees', row);
+    await refreshPeople(); toast('Saved'); await render(); await staffDialog(saved.id);
+  },
+  async doc(f, d) {
+    const file = f.get('file'), ext = { 'application/pdf': 'pdf', 'image/jpeg': 'jpg', 'image/png': 'png' }[file.type];
+    if (!ext) throw new Error('Use a PDF, JPG or PNG file');
+    if (file.size > 5e6) throw new Error('That file is larger than 5 MB');
+    let body = file;
+    if (ext !== 'pdf') { const b = await createImageBitmap(file); body = await jpeg(b, b.width, b.height, 1800, .8); } // saves the free storage
+    const path = `${d.id}/${crypto.randomUUID()}.${ext === 'pdf' ? 'pdf' : 'jpg'}`;
+    await api.upload('documents', path, body); await api.insert('documents', { employee_id: d.id, kind: f.get('kind'), path });
+    toast('Document uploaded'); await staffDialog(d.id);
+  },
+  async allowance(f, d, form) {
+    for (const i of form.querySelectorAll('input')) if (+i.value !== +i.dataset.was)
+      await api.upsert('leave_allowances', { employee_id: d.id, code: i.name, year: +today().slice(0, 4), days: +i.value });
+    toast('Leave saved'); await staffDialog(d.id);
+  },
+  async settings(f) {
+    const row = Object.fromEntries([...f].map(([k, v]) => [k, ['shift_start', 'attendance_from'].includes(k) ? v : +v]));
+    if (row.full_day_hours <= row.half_day_hours) throw new Error('Full-day hours must be more than half-day hours');
+    settings = await api.update('settings', 'id', 1, row); toast('Hours saved');
+  },
+  async leaveTypes(f) { for (const [code, v] of f) await api.update('leave_types', 'code', code, { yearly_days: +v }); toast('Leave saved'); },
+  async holiday(f) { await api.upsert('holidays', { day: f.get('day'), name: f.get('name').trim() }); toast('Holiday added'); await render(); },
+};
+
+const changes = {
+  month: el => { if (el.value) { month = el.value; return render(); } },
+  async photo(el) {
+    const b = await createImageBitmap(el.files[0]), p = people.find(x => x.id === el.dataset.id), path = `${p.id}/${crypto.randomUUID()}.jpg`;
+    await api.upload('photos', path, await jpeg(b, b.width, b.height, 500, .8));
+    await api.update('employees', 'id', p.id, { photo_path: path });
+    if (p.photo_path) await api.removeFiles('photos', [p.photo_path]);
+    await refreshPeople(); await staffDialog(p.id);
+  },
+};
+
+// One place that runs every action, stops double taps and shows errors in plain words.
+async function run(el, fn) {
+  if (el?.disabled) return;
+  if (el) el.disabled = true;
+  try { await fn(); } catch (e) { toast(/failed to fetch|networkerror|load failed/i.test(e.message) ? 'No internet connection. Please try again.' : e.message); }
+  finally { if (el) el.disabled = false; }
+}
+document.addEventListener('click', e => { const b = e.target.closest('[data-do]'); if (b) run(b, () => actions[b.dataset.do]({ ...b.dataset })); });
+document.addEventListener('submit', e => { const f = e.target.closest('[data-form]'); if (!f) return; e.preventDefault(); const data = new FormData(f); run(e.submitter, () => forms[f.dataset.form](data, f.dataset, f)); });
+document.addEventListener('change', e => { const c = e.target.dataset.change; if (c) run(null, () => changes[c](e.target)); });
+addEventListener('hashchange', () => { if (me) run(null, render); });
+
+// ---------- Start ----------
+let turn = 0;
+async function render() {
+  const nav = [['home', 'Home'], ['attendance', 'Attendance'], ['leave', 'Leave'], ...(leads() ? [['team', 'Team']] : []), ...(isHr() ? [['staff', 'Staff']] : [])];
+  let page = location.hash.slice(1) || 'home';
+  if (!nav.some(n => n[0] === page) && !(page === 'settings' && isHr())) page = 'home';
+  const mine = ++turn, body = await pages[page]();
+  if (mine !== turn) return; // a newer tap already won
+  const here = page === 'settings' ? 'staff' : page;
+  app.innerHTML = html`<header><img src="./icon-192.png" alt=""><b>LSR HRMS</b><button data-do="account">Account</button></header>
+    ${mode === 'demo' ? html`<p class="demo">Demo with invented data. It resets when the demo restarts.</p>` : ''}
+    <nav aria-label="Main">${nav.map(([k, t]) => html`<a href="#${k}" ${k === here ? new Safe('aria-current="page"') : ''}>${t}</a>`)}</nav><main>${body}</main>`;
+}
+
+async function cleanOldSelfies() {
+  const paths = (await api.rpc('old_selfies', {})).map(r => r.path);
+  if (!paths.length) return;
+  await api.removeFiles('selfies', paths); await api.rpc('clear_selfie_links', { p_paths: paths });
+}
+
+async function start() {
+  if (!api) { app.innerHTML = html`<p class="boot">Setup is not finished: add the Supabase address and key to config.js.</p>`; return; }
+  const uid = await api.uid();
+  if (!uid) return loginScreen();
+  people = await api.list('employees', 'name'); me = people.find(p => p.user_id === uid);
+  if (!me) { await api.logout(); loginScreen(); return toast('This login is not active. Please contact HR.'); }
+  if (me.must_change_password) return passwordScreen();
+  [settings] = await api.list('settings', 'id');
+  month ??= today().slice(0, 7);
+  await render();
+  if (isHr()) cleanOldSelfies().catch(e => console.warn('Selfie clean-up:', e.message));
+}
+if ('serviceWorker' in navigator && mode === 'live') navigator.serviceWorker.register('./sw.js').catch(e => console.warn('Offline helper:', e.message));
+start().catch(e => { app.innerHTML = html`<div class="login"><h1>Could not open the app</h1><p>${e.message}</p><button class="btn main">Try again</button></div>`; app.querySelector('button').onclick = () => location.reload(); });
