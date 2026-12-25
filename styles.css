@@ -56,6 +56,12 @@ label { display: grid; gap: .3rem; font-size: .9rem; font-weight: 550; }
 label.check { display: flex; align-items: center; gap: .6rem; min-height: 44px; } label.check input { width: 22px; height: 22px; min-height: 0; }
 input, select, textarea { border: 1px solid #8f8b82; border-radius: 8px; min-height: 44px; padding: .5rem .7rem; background: #fff; width: 100%; font-weight: 400; }
 .fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: .8rem; }
+fieldset { border: 0; margin: 0; padding: 0; display: flex; flex-wrap: wrap; column-gap: 1rem; min-width: 0; } legend { padding: 0; font-size: .9rem; font-weight: 550; }
+.cal-head, .cal-days { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; }
+.cal-head span { text-align: center; font-size: .82rem; color: var(--muted); padding-bottom: .3rem; }
+.cal-days button { background: var(--card); border: 1px solid var(--line); border-radius: 8px; min-height: 66px; padding: .35rem .15rem; cursor: pointer; display: grid; align-content: start; justify-items: center; font-size: .75rem; overflow: hidden; }
+.cal-days b { font-size: 1rem; } .cal-days i { font-style: normal; color: var(--gold-text); font-size: .7rem; font-weight: 600; }
+.cal-days .off { background: #e6e3dc; } .cal-days .leave { background: #f7edc4; }
 dialog { border: 0; border-radius: 14px; padding: 1.2rem; width: min(680px, calc(100vw - 1.5rem)); max-height: calc(100dvh - 2rem); overflow: auto; color: inherit; }
 dialog::backdrop { background: rgb(0 0 0 / .55); }
 video, .shot { width: 100%; max-height: 50dvh; object-fit: cover; border-radius: 10px; background: #000; transform: scaleX(-1); }
