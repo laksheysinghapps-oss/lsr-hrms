@@ -1,5 +1,5 @@
 // Keeps only the app's own files, so it opens on a weak signal. Staff data is never stored here.
-const CACHE = 'hrms-6';
+const CACHE = 'hrms-7';
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', e => e.waitUntil((async () => {
   for (const k of await caches.keys()) if (k.startsWith('hrms-') && k !== CACHE) await caches.delete(k);

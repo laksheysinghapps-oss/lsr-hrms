@@ -1,5 +1,7 @@
 import { api, mode } from './api.js';
 import { payslipPdf, earnings, cuts } from './payslip.js';
+import { textPdf } from './pdf.js';
+import { LETTERS, draft } from './letters.js';
 
 const $ = s => document.querySelector(s);
 const app = $('#app'), dialog = $('#dialog');
@@ -12,7 +14,7 @@ const html = (parts, ...vals) => new Safe(parts.reduce((out, p, i) => out + esc(
 
 // ---------- State and dates ----------
 let me, settings, people = [];
-let month, teamTab = 'today', planMonth, planWho = '', allowYear, payMonth;
+let month, teamTab = 'today', planMonth, planWho = '', leaveDay, payMonth, histWho = '', histYear;
 const isHr = () => ['admin', 'hr'].includes(me.role);
 const leads = () => isHr() || people.some(p => p.manager_id === me.id);
 const tz = () => settings.timezone;
@@ -59,9 +61,9 @@ function passwordScreen() {
 
 const pages = {
   async home() {
-    const d = today(), year = +d.slice(0, 4);
+    const d = today();
     const [rows, balance, requests] = await Promise.all([
-      report(d, d), api.rpc('leave_balance', { p_employee: me.id, p_year: year }), leads() ? api.list('leave_requests', 'created_at', true) : []]);
+      report(d, d), api.rpc('leave_balance', { p_employee: me.id }), leads() ? api.list('leave_requests', 'created_at', true) : []]);
     const mine = rows.find(r => r.employee_id === me.id);
     const team = rows.filter(r => r.employee_id !== me.id);
     const waiting = requests.filter(r => r.status === 'pending' && r.employee_id !== me.id).length;
@@ -78,7 +80,7 @@ const pages = {
         <div><b>${team.filter(r => r.in_at).length}</b><span>Came in</span></div><div><b>${team.filter(r => r.late).length}</b><span>Late</span></div>
         <div><b>${n(['L', 'HL', 'HA'])}</b><span>On leave</span></div><div><b>${n([''])}</b><span>Not in yet</span></div></div>
         ${waiting ? html`<a class="btn" href="#team" data-do="approvals">${waiting} leave request${waiting > 1 ? 's' : ''} waiting for you</a>` : ''}</section>` : ''}
-      <section class="stack"><h2>Leave left in ${year}</h2>${balanceTiles(balance)}</section>
+      <section class="stack"><h2>Leave balance</h2>${balanceTiles(balance)}</section>
       <a class="btn" href="#slips">My salary slips</a>
       ${installed() ? '' : html`<section class="card row"><p class="grow">Add this app to your home screen to open it in one tap.</p><button class="btn" data-do="install">Show me how</button></section>`}`;
   },
@@ -91,11 +93,10 @@ const pages = {
   },
 
   async leave() {
-    const year = +today().slice(0, 4);
     const [balance, all, holidays] = await Promise.all([
-      api.rpc('leave_balance', { p_employee: me.id, p_year: year }), api.list('leave_requests', 'from_day', true), api.list('holidays', 'day')]);
+      api.rpc('leave_balance', { p_employee: me.id }), api.list('leave_requests', 'from_day', true), api.list('holidays', 'day')]);
     const mine = all.filter(r => r.employee_id === me.id), next = holidays.filter(h => h.day >= today());
-    return html`<div class="row"><h1 class="grow">Leave</h1><button class="btn main" data-do="applyLeave">Apply for leave</button></div>
+    return html`<div class="row"><h1 class="grow">Leave</h1><a class="btn" href="#history">Leave history</a><button class="btn main" data-do="applyLeave">Apply for leave</button></div>
       ${balanceTiles(balance)}
       <section class="stack"><h2>My requests</h2>${mine.length ? html`<ul class="list">${mine.map(r => html`<li class="row"><div class="grow">
         <b>${range(r.from_day, r.to_day)}</b><p class="small muted">${r.code}, ${num(r.days)} day(s). ${r.reason}${r.decision_note ? `. Reply: ${r.decision_note}` : ''}</p></div>
@@ -131,11 +132,28 @@ const pages = {
 
   async staff() {
     const sorted = people.toSorted((a, b) => b.active - a.active || a.name.localeCompare(b.name));
-    return html`<div class="row"><h1 class="grow">Staff</h1><a class="btn" href="#payroll">Payroll</a><a class="btn" href="#calendar">Off days</a><a class="btn" href="#settings">Settings</a><button class="btn main" data-do="editStaff">Add employee</button></div>
+    return html`<div class="row"><h1 class="grow">Staff</h1><a class="btn" href="#payroll">Payroll</a><a class="btn" href="#history">Leave history</a><a class="btn" href="#calendar">Off days</a><a class="btn" href="#settings">Settings</a><button class="btn main" data-do="editStaff">Add employee</button></div>
       <ul class="list">${sorted.map(p => html`<li class="row"><div class="grow"><b>${p.name}</b> <span class="muted small">${p.emp_code}</span>
         <p class="small muted">${[p.designation, p.department].filter(Boolean).join(', ')}</p></div>
         ${!p.active ? html`<span class="tag muted">Inactive</span>` : !p.user_id ? html`<span class="tag warn">No login yet</span>` : ''}
         <button class="btn" data-do="viewStaff" data-id="${p.id}">Open</button></li>`)}</ul>`;
+  },
+
+  async history() {
+    histYear ??= today().slice(0, 4);
+    const all = await api.rpcAll('leave_history', {}), hr = isHr(), who = hr ? histWho : me.id; // the server sends others only their own
+    const rows = history = all.filter(r => (!who || r.employee_id === who) && (histYear === 'all' || r.from_day.startsWith(histYear)));
+    const years = [...new Set([today().slice(0, 4), ...all.map(r => r.from_day.slice(0, 4))])].sort().reverse(), taken = {};
+    for (const r of rows) if (r.status === 'approved') taken[r.code] = (taken[r.code] ?? 0) + num(r.days);
+    const full = d => date(d, { day: 'numeric', month: 'short', year: 'numeric' });
+    const by = r => r.decided_by_name && r.status !== 'pending' ? `${{ approved: 'Approved', rejected: 'Rejected', cancelled: 'Cancelled', corrected: 'Corrected' }[r.status]} by ${r.decided_by_name}${r.decision_note ? `: ${r.decision_note}` : ''}` : '';
+    return html`<div class="row"><h1 class="grow">${hr ? 'Leave history' : 'My leave history'}</h1>${rows.length ? html`<button class="btn main" data-do="historyExcel">Download Excel</button>` : ''}</div>
+      <div class="fields">${hr ? html`<label>Employee<select data-change="histWho"><option value="">Everyone</option>${people.map(p => html`<option value="${p.id}" ${p.id === histWho ? 'selected' : ''}>${p.name}${p.active ? '' : ' (left)'}</option>`)}</select></label>` : ''}
+        <label>Year<select data-change="histYear">${[...years, 'all'].map(y => html`<option value="${y}" ${y === histYear ? 'selected' : ''}>${y === 'all' ? 'All years' : y}</option>`)}</select></label></div>
+      <div class="stats">${LEAVE_NAMES.map(([c, n]) => html`<div><b>${taken[c] ?? 0}</b><span>${n} days approved</span></div>`)}</div>
+      ${rows.length ? html`<ul class="list">${rows.map(r => html`<li class="row"><div class="grow"><b>${hr ? r.name : leaveName(r.code)}</b>
+        <p class="small">${hr ? `${leaveName(r.code)}, ` : ''}${full(r.from_day)}${r.to_day === r.from_day ? '' : ` to ${full(r.to_day)}`}: ${r.status === 'corrected' && num(r.days) > 0 ? '+' : ''}${num(r.days)} day(s)${r.half_day ? ', half day' : ''}</p>
+        <p class="small muted">${r.reason}</p>${by(r) ? html`<p class="small muted">${by(r)}</p>` : ''}</div>${leaveTag(r)}</li>`)}</ul>` : html`<p class="muted">No leave was recorded for this choice.</p>`}`;
   },
 
   async slips() {
@@ -182,7 +200,8 @@ const pages = {
   },
 
   async settings() {
-    const [types, holidays] = await Promise.all([api.list('leave_types', 'code'), api.list('holidays', 'day')]);
+    const [types, holidays, rates] = await Promise.all([api.list('leave_types', 'code'), api.list('holidays', 'day'), api.list('leave_rates', 'from_month')]);
+    const type = c => types.find(t => t.code === c), rate = rates.at(-1);
     const s = settings;
     return html`<h1>Settings</h1>
       <form class="card stack" data-form="settings"><h2>Working hours</h2><div class="fields">
@@ -195,12 +214,21 @@ const pages = {
         <label>Delete selfies after (days)<input type="number" min="30" name="selfie_days" value="${s.selfie_days}" required></label></div>
         <p class="small muted">Working less than the half-day hours counts as absent. Changes also apply to past months, so download old reports first.</p>
         <button class="btn main">Save hours</button></form>
-      <form class="card stack" data-form="paySettings"><h2>Payroll</h2><div class="fields">
-        <label>Company address on salary slips<input name="company_address" maxlength="100" value="${s.company_address}"></label></div>
-        <button class="btn main">Save payroll settings</button></form>
-      <form class="card stack" data-form="leaveTypes"><h2>Yearly leave for everyone</h2><div class="fields">${types.filter(t => t.has_balance).map(t =>
-        html`<label>${t.name} (${t.code})<input type="number" step="0.5" min="0" name="${t.code}" value="${num(t.yearly_days)}" required></label>`)}</div>
-        <p class="small muted">To give one person a different number, open them in Staff.</p><button class="btn main">Save leave</button></form>
+      <form class="card stack" data-form="paySettings"><h2>Salary slips and letters</h2><div class="fields">
+        <label>Company address<input name="company_address" maxlength="100" value="${s.company_address}"></label>
+        <label>Who signs letters<input name="signatory_name" maxlength="80" value="${s.signatory_name}"></label><label>Their title<input name="signatory_title" maxlength="80" value="${s.signatory_title}"></label>
+        <label>Usual place of work<input name="work_place" maxlength="100" value="${s.work_place}"></label>
+        <label>Usual probation (months, 0 for none)<input type="number" min="0" max="24" name="probation_months" value="${s.probation_months}"></label>
+        <label>Usual notice period (days)<input type="number" min="0" max="180" name="notice_days" value="${s.notice_days}"></label></div>
+        <button class="btn main">Save</button></form>
+      <form class="card stack" data-form="leaveTypes"><h2>Leave</h2><div class="fields">
+        <label>Sick Leave days earned each month<input type="number" step="0.25" min="0" max="10" name="sl" value="${num(rate.monthly_days)}" required></label>
+        <label>This number applies from<input type="month" name="from" value="${rate.from_month.slice(0, 7)}" required></label>
+        <label>Earned Leave days on each joining anniversary<input type="number" step="0.5" min="0" name="el" value="${num(type('EL').yearly_days)}" required></label></div>
+        <label class="check"><input type="checkbox" name="slCarry" ${type('SL').carry_forward ? 'checked' : ''}>Unused Sick Leave carries forward after 31 December</label>
+        <label class="check"><input type="checkbox" name="elCarry" ${type('EL').carry_forward ? 'checked' : ''}>Unused Earned Leave carries forward to the next year</label>
+        <p class="small muted">Sick Leave so far: ${rates.map((r, i) => `${num(r.monthly_days)} a month ${i ? `from ${monthName(r.from_month)}` : 'at first'}`).join(', ')}. To correct one person's balance, open them in Staff.</p>
+        <button class="btn main">Save leave</button></form>
       <section class="card stack"><h2>Holidays</h2><form class="fields" data-form="holiday"><label>Date<input type="date" name="day" required></label>
         <label>Name<input name="name" maxlength="80" required></label><button class="btn main">Add holiday</button></form>
         ${holidays.map(h => html`<div class="row"><span class="grow">${h.name}</span><span class="muted">${date(h.day, { day: 'numeric', month: 'short', year: 'numeric' })}</span>
@@ -209,6 +237,8 @@ const pages = {
 };
 
 // ---------- Shared pieces ----------
+const LEAVE_NAMES = [['SL', 'Sick Leave'], ['EL', 'Earned Leave'], ['LWP', 'Unpaid Leave']], leaveName = c => LEAVE_NAMES.find(n => n[0] === c)?.[1] ?? c;
+let history = []; // the rows shown on the Leave history page
 const COLS = [['Present', s => s.P], ['Half day', s => s.HD], ['Absent', s => s.A], ['Leave', s => s.L], ['Late', s => s.late], ['No clock-out', s => s.MP], ['Holiday', s => s.H], ['W/O', s => s.WO], ['Hours', s => s.hours.toFixed(1)]];
 function summarise(rows) {
   const by = new Map();
@@ -305,24 +335,25 @@ async function punchDialog(kind) {
 }
 
 // ---------- Staff ----------
-const KINDS = ['PAN', 'Aadhaar', 'Bank proof', 'Education proof', 'Other'];
+const KINDS = ['PAN', 'Aadhaar', 'Bank proof', 'Education proof', ...Object.values(LETTERS), 'Other'];
 async function staffDialog(id) {
-  const p = people.find(x => x.id === id), thisYear = +today().slice(0, 4), year = allowYear ?? thisYear;
-  const [docs, balance, photo] = await Promise.all([api.list('documents', 'created_at'), api.rpc('leave_balance', { p_employee: id, p_year: year }),
+  const p = people.find(x => x.id === id), asOn = leaveDay ?? today();
+  const [docs, balance, photo] = await Promise.all([api.list('documents', 'created_at'), api.rpc('leave_balance', { p_employee: id, p_day: asOn }),
     p.photo_path ? api.fileUrl('photos', p.photo_path).catch(() => null) : null]);
   const locked = me.role !== 'admin' && (p.role === 'admin' || (p.role === 'hr' && p.id !== me.id));
   open(html`<div class="stack"><div class="row">${photo ? html`<img class="photo" src="${photo}" alt="Photo of ${p.name}">` : ''}<div class="grow"><h1>${p.name}</h1>
       <p class="muted">${p.emp_code}. ${p.designation ?? ''}</p><p class="small">${p.email}<br>${p.mobile ?? ''}</p>
       <p class="small muted">Joined ${date(p.joining_date, { day: 'numeric', month: 'short', year: 'numeric' })}. Reports to ${p.manager_id ? nameOf(p.manager_id) : 'no one'}.</p><p class="small muted">Week off: ${offText(p)}</p></div></div>
-    <div class="row"><button class="btn" data-do="editStaff" data-id="${id}">Edit details</button><button class="btn" data-do="salary" data-id="${id}">Salary</button>
+    <div class="row"><button class="btn" data-do="editStaff" data-id="${id}">Edit details</button><button class="btn" data-do="salary" data-id="${id}">Salary</button>${editPay(id) ? html`<button class="btn" data-do="letters" data-id="${id}">Letters</button>` : ''}
       ${p.active && !locked && id !== me.id ? html`<button class="btn" data-do="staffLogin" data-id="${id}">${p.user_id ? 'Reset password' : 'Create login'}</button>` : ''}
       <label class="btn">${photo ? 'Change photo' : 'Add photo'} (up to 1 MB)<input type="file" accept="image/*" hidden data-change="photo" data-id="${id}"></label></div>
-    <section class="stack"><h2>Documents (HR only)</h2>${docs.filter(d => d.employee_id === id).map(d => html`<div class="row"><span class="grow">${d.kind}</span>
+    <section class="stack"><h2>Documents and letters (HR only)</h2>${docs.filter(d => d.employee_id === id).map(d => html`<div class="row"><span class="grow">${d.kind}</span>
         <button class="btn" data-do="openDoc" data-path="${d.path}">Open</button><button class="btn danger" data-do="deleteDoc" data-id="${d.id}" data-path="${d.path}" data-emp="${id}" data-kind="${d.kind}">Delete</button></div>`)}
       <form class="fields" data-form="doc" data-id="${id}"><label>Type<select name="kind">${KINDS.map(k => html`<option>${k}</option>`)}</select></label>
         <label>File (PDF or photo, up to 5 MB)<input type="file" name="file" accept="application/pdf,image/jpeg,image/png" required></label><button class="btn">Upload</button></form></section>
-    <form class="stack" data-form="allowance" data-id="${id}"><h2>Leave allowed</h2><div class="fields"><label>Year<select data-change="allowYear" data-id="${id}">${[thisYear, thisYear + 1].map(y => html`<option ${y === year ? 'selected' : ''}>${y}</option>`)}</select></label>${balance.filter(b => b.has_balance).map(b =>
-      html`<label>${b.name} (${num(b.used)} used)<input type="number" step="0.5" min="0" name="${b.code}" value="${num(b.allowed)}" data-was="${num(b.allowed)}" required></label>`)}</div><button class="btn">Save leave</button></form>
+    ${id !== me.id || me.role === 'admin' ? html`<form class="stack" data-form="leaveBalance" data-id="${id}"><h2>Leave balance</h2><div class="fields"><label>Balance on<input type="date" name="day" max="${today()}" value="${asOn}" data-change="leaveDay" data-id="${id}" required></label>${balance.filter(b => b.has_balance).map(b =>
+      html`<label>${b.name} left (days)<input type="number" step="0.5" min="0" name="${b.code}" value="${num(b.allowed) - num(b.used)}" data-was="${num(b.allowed) - num(b.used)}" required></label>`)}
+      <label>Reason for the correction<input name="note" maxlength="200" required></label></div><p class="small muted">This is worked out from leave earned and approved leave. Change it only to correct it, for example for leave taken before this app.</p><button class="btn">Correct balance</button></form>` : ''}
     ${closeBtn}</div>`);
 }
 
@@ -349,6 +380,13 @@ function staffForm(id) {
 const split = total => { const basic = Math.round(total * .5), other = Math.round(total * .33); return { basic, hra: total - basic - other, other }; };
 const splitText = total => { if (!(total > 0)) return 'Basic 50%, HRA 17%, Other Allowance 33%.'; const s = split(total); return `Basic ${rs(s.basic)}, HRA ${rs(s.hra)}, Other Allowance ${rs(s.other)}.`; };
 const slips = new Map(); // slips shown on screen
+const localDay = t => t ? new Date(t).toLocaleDateString('en-CA', { timeZone: tz() }) : '';
+const canShare = () => navigator.canShare?.({ files: [new File([''], 'a.pdf', { type: 'application/pdf' })] });
+const shareFile = f => navigator.share({ files: [f] }).catch(e => { if (e.name !== 'AbortError') throw e; });
+function saveFile(f) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(f); a.download = f.name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+}
 const slipFile = s => new File([payslipPdf(s, settings, monthName(s.month))], `Salary-slip-${s.month.slice(0, 7)}-${s.name.replace(/[^\w]+/g, '-')}.pdf`, { type: 'application/pdf' });
 const editPay = id => isHr() && (me.role === 'admin' || (id !== me.id && people.find(p => p.id === id)?.role !== 'admin'));
 function slipDialog(s) {
@@ -357,11 +395,12 @@ function slipDialog(s) {
   open(html`<div class="stack"><div><h1>${s.name}</h1><p class="muted">${monthName(s.month)}${s.finalised_at ? '' : ' (draft)'}</p></div>
     <p>${num(s.paid_days)} of ${s.days} days paid${num(s.unpaid_days) ? `, ${num(s.unpaid_days)} unpaid` : ''}. Full monthly salary ${rs(s.monthly)}.</p>
     <div class="scroll"><table><tbody>${rows(e)}<tr><th>Total earnings</th><th class="n">${rs(num(s.net) + num(s.total_deductions))}</th></tr>${rows(c)}<tr><th>Total deductions</th><th class="n">${rs(s.total_deductions)}</th></tr><tr><th>Net pay</th><th class="n">${rs(s.net)}</th></tr></tbody></table></div>
+    <p>Balance leaves at the end of the month: ${s.leave_left.map(b => `${b.name} ${num(b.left)}`).join(', ')}. Joining Date: ${date(s.joining_date, { day: 'numeric', month: 'short', year: 'numeric' })}.</p>
     ${edit ? html`${items.map(i => html`<div class="row"><span class="grow">${i.label}: ${rs(i.amount)}</span><button class="btn" data-do="removeItem" data-id="${i.id}" data-key="${s.employee_id + s.month}">Remove</button></div>`)}
       <form class="stack" data-form="payItem" data-emp="${s.employee_id}" data-month="${s.month}"><h2>Add to this month only</h2><div class="fields"><label>Type<select name="sign"><option value="1">Addition (incentive, bonus)</option><option value="-1">Deduction (advance, loan)</option></select></label>
         <label>Name on the slip<input name="label" maxlength="40" required></label><label>Amount (₹)<input type="number" min="1" step="1" name="amount" required></label></div><button class="btn">Add</button></form>` : ''}
     <div class="row">${closeBtn}${isHr() ? html`<button class="btn" data-do="salary" data-id="${s.employee_id}">Salary and bank</button>` : ''}
-      ${s.finalised_at ? html`${navigator.canShare?.({ files: [new File([''], 'a.pdf', { type: 'application/pdf' })] }) ? html`<button class="btn" data-do="shareSlip" data-key="${s.employee_id + s.month}">Share</button>` : ''}<button class="btn main" data-do="slipPdf" data-key="${s.employee_id + s.month}">Download PDF</button>` : ''}</div></div>`);
+      ${s.finalised_at ? html`${canShare() ? html`<button class="btn" data-do="shareSlip" data-key="${s.employee_id + s.month}">Share</button>` : ''}<button class="btn main" data-do="slipPdf" data-key="${s.employee_id + s.month}">Download PDF</button>` : ''}</div></div>`);
 }
 async function openSlip(emp, m) { // after a change: fetch the new figures
   for (const r of await api.rpc('payroll', { p_month: m })) slips.set(r.employee_id + r.month, r);
@@ -386,8 +425,23 @@ async function salaryDialog(id) {
       : html`<p>${id === me.id ? 'Ask an admin to change your own pay.' : 'Only an admin can change this.'}</p>`}${closeBtn}</div>`);
 }
 
+// ---------- Letters ----------
+let letter; // the letter being written: { id, kind, file }
+async function letterForm(id, kind) {
+  const p = people.find(x => x.id === id), s = settings, [salary] = await api.rpc('salary_history', { p_employee: id }), full = kind !== 'experience';
+  const box = (name, label, value, more = 'required') => html`<label>${label}<input name="${name}" value="${value}" ${new Safe(more)}></label>`;
+  letter = { id, kind };
+  open(html`<form class="stack" data-form="letter"><div><h1>${LETTERS[kind]}</h1><p class="muted">For ${p.name}. You can edit the wording in the next step.</p></div><div class="fields">
+    ${box('date', 'Letter date', today(), 'type="date" required')}${box('designation', 'Position', p.designation)}${box('department', 'Department', p.department, '')}${box('joining_date', 'Joining date', p.joining_date, 'type="date" required')}
+    ${full ? html`${box('salary', 'Total salary a month (₹)', salary ? num(salary.basic) + num(salary.hra) + num(salary.conveyance) + num(salary.other) : '', 'type="number" min="1" step="1" required')}${box('work_place', 'Place of work', s.work_place)}${box('reports_to', 'Reports to', p.manager_id ? nameOf(p.manager_id) : '', '')}
+      ${box('probation_months', 'Probation (months, 0 for none)', s.probation_months, 'type="number" min="0" max="24" required')}${box('notice_days', 'Notice period (days, 0 to leave out)', s.notice_days, 'type="number" min="0" max="180" required')}`
+      : box('exit_date', 'Last working day', p.exit_date, 'type="date" required')}
+    ${kind === 'offer' ? box('accept_by', 'Accept by', '', 'type="date" required') : ''}${box('signatory_name', 'Signed by', s.signatory_name)}${box('signatory_title', 'Their title', s.signatory_title)}</div>
+    <div class="row">${closeBtn}<button class="btn main">Write the letter</button></div></form>`);
+}
+
 async function leaveForm(who, day) {
-  const types = await api.list('leave_types', 'code');
+  const types = await api.list('leave_types', 'code', true);
   open(html`<form class="stack" data-form="leave" data-emp="${who}"><h1>${who ? `Add leave for ${nameOf(who)}` : 'Apply for leave'}</h1><div class="fields">
     <label>Type<select name="code">${types.map(t => html`<option value="${t.code}">${t.name}</option>`)}</select></label>
     <label>From<input type="date" name="from" value="${day}" required></label><label>To<input type="date" name="to" value="${day}" required></label></div>
@@ -457,7 +511,7 @@ const actions = {
     dialog.close(); toast('Off days updated'); await render();
   },
   addLeave: b => leaveForm(planWho, b.day ?? (planMonth === today().slice(0, 7) ? today() : planMonth + '-01')),
-  viewStaff: b => { allowYear = undefined; return staffDialog(b.id); },
+  viewStaff: b => { leaveDay = undefined; return staffDialog(b.id); },
   editStaff: b => staffForm(b.id),
   async staffLogin(b) {
     const p = people.find(x => x.id === b.id);
@@ -475,6 +529,13 @@ const actions = {
     if (!confirm(`Permanently delete this ${b.kind}? It cannot be recovered.`)) return;
     await api.removeFiles('documents', [b.path]); await api.remove('documents', 'id', b.id); toast('Document deleted'); await staffDialog(b.emp);
   },
+  letters: b => open(html`<div class="stack"><div><h1>Letters: ${nameOf(b.id)}</h1><p class="muted">For someone new, add them in Staff first. They do not need a login for this.</p></div>
+    ${Object.entries(LETTERS).map(([k, t]) => html`<button class="btn" data-do="newLetter" data-id="${b.id}" data-kind="${k}">${t}</button>`)}${closeBtn}</div>`),
+  newLetter: b => letterForm(b.id, b.kind),
+  saveLetter: () => saveFile(letter.file),
+  shareLetter: () => shareFile(letter.file),
+  historyExcel: () => saveSheet(`Leave-history-${histYear}${isHr() && !histWho ? '' : '-' + nameOf(isHr() ? histWho : me.id).replace(/[^\w]+/g, '-')}.xlsx`, 'Leave', [['Code', 'Name', 'Leave type', 'From', 'To', 'Days', 'Half day', 'Status', 'Reason', 'Decided by', 'Decided on', 'Note', 'Applied on'],
+    ...history.map(r => [r.emp_code, r.name, leaveName(r.code), r.from_day, r.to_day, num(r.days), r.half_day ? 'Yes' : '', r.status, r.reason, r.decided_by_name, localDay(r.decided_at), r.decision_note, localDay(r.created_at)])]),
   slip: b => slipDialog(slips.get(b.key)),
   salary: b => salaryDialog(b.id),
   async removeSalary(b) {
@@ -482,11 +543,8 @@ const actions = {
     await api.rpc('remove_salary', { p_employee: b.id, p_from: b.from }); await render(); await salaryDialog(b.id);
   },
   async removeItem(b) { await api.rpc('remove_pay_item', { p_id: b.id }); await openSlip(b.key.slice(0, -10), b.key.slice(-10)); },
-  slipPdf(b) {
-    const f = slipFile(slips.get(b.key)), a = document.createElement('a');
-    a.href = URL.createObjectURL(f); a.download = f.name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 60000);
-  },
-  shareSlip: b => navigator.share({ files: [slipFile(slips.get(b.key))] }).catch(e => { if (e.name !== 'AbortError') throw e; }),
+  slipPdf: b => saveFile(slipFile(slips.get(b.key))),
+  shareSlip: b => shareFile(slipFile(slips.get(b.key))),
   async finalise() {
     const rows = await api.rpc('payroll', { p_month: payMonth + '-01' }), open = rows.filter(r => r.no_clock_out).length;
     if (!confirm(`Finalise ${monthName(payMonth)} for ${rows.length} employee(s), ${rs(rows.reduce((t, r) => t + num(r.net), 0))} in total?${open ? ` ${open} of them have days without a clock-out, counted as worked.` : ''} They will be able to see their slips.`)) return;
@@ -564,10 +622,11 @@ const forms = {
     await api.upload('documents', path, body); await api.insert('documents', { employee_id: d.id, kind: f.get('kind'), path });
     toast('Document uploaded'); await staffDialog(d.id);
   },
-  async allowance(f, d, form) {
-    for (const i of form.querySelectorAll('input')) if (+i.value !== +i.dataset.was)
-      await api.upsert('leave_allowances', { employee_id: d.id, code: i.name, year: allowYear ?? +today().slice(0, 4), days: +i.value });
-    toast('Leave saved'); await staffDialog(d.id);
+  async leaveBalance(f, d, form) {
+    const changed = [...form.querySelectorAll('[data-was]')].filter(i => +i.value !== +i.dataset.was);
+    if (!changed.length) throw new Error('Change a number first');
+    for (const i of changed) await api.rpc('set_leave_balance', { p_employee: d.id, p_code: i.name, p_day: f.get('day'), p_left: +i.value, p_note: f.get('note') });
+    toast('Balance corrected'); await staffDialog(d.id);
   },
   async settings(f) {
     const row = Object.fromEntries([...f].map(([k, v]) => [k, ['shift_start', 'attendance_from'].includes(k) ? v : +v]));
@@ -575,7 +634,24 @@ const forms = {
     settings = await api.update('settings', 'id', 1, row); toast('Hours saved');
   },
   async paySettings(f) {
-    settings = await api.update('settings', 'id', 1, { company_address: f.get('company_address').trim() || null }); toast('Payroll settings saved');
+    settings = await api.update('settings', 'id', 1, Object.fromEntries([...f].map(([k, v]) => [k, v.trim() === '' ? null : ['probation_months', 'notice_days'].includes(k) ? +v : v.trim()]))); toast('Saved');
+  },
+  async letter(f) {
+    const p = people.find(x => x.id === letter.id), v = Object.fromEntries([...f].map(([k, x]) => [k, x.trim()]));
+    const [types, rates] = await Promise.all([api.list('leave_types', 'code'), api.list('leave_rates', 'from_month')]);
+    const sick = rates.filter(r => r.from_month <= [v.joining_date, today()].sort()[1]).at(-1), start = new Date(`2000-01-01T${settings.shift_start.slice(0, 5)}Z`).toLocaleTimeString('en-IN', { timeZone: 'UTC', hour: 'numeric', minute: '2-digit' });
+    const body = draft(letter.kind, v, { company: settings.company_name, name: p.name, code: p.emp_code, parts: split(+v.salary || 0), weekOff: offText(p),
+      leave: `Sick Leave of ${num(sick.monthly_days)} days a month, and Earned Leave of ${num(types.find(t => t.code === 'EL').yearly_days)} days after completing 1 year.`,
+      hours: `Office starts at ${start}. A full working day is ${num(settings.full_day_hours)} hours.` });
+    open(html`<form class="stack" data-form="letterText"><div><h1>${LETTERS[letter.kind]}: ${p.name}</h1><p class="muted">Read it and change anything you like. Lines that start with # are printed as bold headings.</p></div>
+      <label>Letter<textarea name="body" rows="18" required>${body}</textarea></label><div class="row"><button type="button" class="btn" data-do="newLetter" data-id="${letter.id}" data-kind="${letter.kind}">Back</button><button class="btn main">Make PDF</button></div></form>`);
+  },
+  async letterText(f) {
+    const p = people.find(x => x.id === letter.id), kind = LETTERS[letter.kind];
+    letter.file = new File([textPdf(f.get('body'), settings)], `${kind} ${p.name}`.replace(/[^\w]+/g, '-') + '.pdf', { type: 'application/pdf' });
+    const path = `${p.id}/${crypto.randomUUID()}.pdf`;
+    await api.upload('documents', path, letter.file); await api.insert('documents', { employee_id: p.id, kind, path });
+    open(html`<div class="stack"><h1>${kind} is ready</h1><p>A copy is saved in ${p.name}'s documents, which only HR and Admin can open.</p><div class="row">${closeBtn}${canShare() ? html`<button class="btn" data-do="shareLetter">Share</button>` : ''}<button class="btn main" data-do="saveLetter">Download PDF</button></div></div>`);
   },
   async payItem(f, d) {
     await api.rpc('add_pay_item', { p_employee: d.emp, p_month: d.month, p_label: f.get('label'), p_amount: +f.get('sign') * +f.get('amount') });
@@ -589,7 +665,12 @@ const forms = {
   async payDetails(f, d) {
     await api.rpc('set_pay_details', { p_employee: d.id, ...Object.fromEntries([...f].map(([k, v]) => ['p_' + k, v])), p_uan: '', p_esi_number: '' }); toast('Bank details saved'); await render();
   },
-  async leaveTypes(f) { for (const [code, v] of f) await api.update('leave_types', 'code', code, { yearly_days: +v }); toast('Leave saved'); },
+  async leaveTypes(f) {
+    await api.upsert('leave_rates', { from_month: f.get('from') + '-01', monthly_days: +f.get('sl') });
+    await api.update('leave_types', 'code', 'SL', { carry_forward: f.has('slCarry') });
+    await api.update('leave_types', 'code', 'EL', { yearly_days: +f.get('el'), carry_forward: f.has('elCarry') });
+    toast('Leave saved'); await render();
+  },
   async holiday(f) { await api.upsert('holidays', { day: f.get('day'), name: f.get('name').trim() }); toast('Holiday added'); await render(); },
 };
 
@@ -597,7 +678,9 @@ const changes = {
   planWho: el => { planWho = el.value; return render(); },
   planMonth: el => { if (el.value) { planMonth = el.value; return render(); } },
   payMonth: el => { if (el.value) { payMonth = el.value; return render(); } },
-  allowYear: el => { allowYear = +el.value; return staffDialog(el.dataset.id); },
+  leaveDay: el => { if (el.value) { leaveDay = el.value; return staffDialog(el.dataset.id); } },
+  histWho: el => { histWho = el.value; return render(); },
+  histYear: el => { histYear = el.value; return render(); },
   month: el => { if (el.value) { month = el.value; return render(); } },
   async photo(el) {
     const file = el.files[0]; el.value = ''; // so the same file can be picked again
@@ -630,10 +713,10 @@ let turn = 0;
 async function render() {
   const nav = [['home', 'Home'], ['attendance', 'Attendance'], ['leave', 'Leave'], ...(leads() ? [['team', 'Team']] : []), ...(isHr() ? [['staff', 'Staff']] : [])];
   let page = location.hash.slice(1) || 'home';
-  if (!nav.some(n => n[0] === page) && page !== 'slips' && !(['settings', 'calendar', 'payroll'].includes(page) && isHr())) page = 'home';
+  if (!nav.some(n => n[0] === page) && !['slips', 'history'].includes(page) && !(['settings', 'calendar', 'payroll'].includes(page) && isHr())) page = 'home';
   const mine = ++turn, body = await pages[page]();
   if (mine !== turn) return; // a newer tap already won
-  const here = page === 'slips' ? 'home' : ['settings', 'calendar', 'payroll'].includes(page) ? 'staff' : page;
+  const here = page === 'slips' ? 'home' : page === 'history' ? (isHr() ? 'staff' : 'leave') : ['settings', 'calendar', 'payroll'].includes(page) ? 'staff' : page;
   app.innerHTML = html`<header><img src="./icon-192.png" alt=""><b>LSR HRMS</b><button data-do="account">Account</button></header>
     ${mode === 'demo' ? html`<p class="demo">Demo with invented data. It resets when the demo restarts.</p>` : ''}
     <nav aria-label="Main">${nav.map(([k, t]) => html`<a href="#${k}" ${k === here ? new Safe('aria-current="page"') : ''}>${t}</a>`)}</nav><main>${body}</main>`;

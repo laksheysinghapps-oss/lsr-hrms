@@ -1,0 +1,45 @@
+// A tiny A4 PDF writer. It uses the PDF's built-in Helvetica, so no library or font file is needed.
+export const money = v => Number(v).toLocaleString('en-IN', { maximumFractionDigits: 2 });
+const plain = s => String(s ?? '').replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/[–—]/g, '-').replace(/₹\s*/g, 'Rs. ').replace(/[^\x20-\x7e\xa0-\xff]/g, '?');
+// Helvetica letter widths for characters 32 to 126, in thousandths of the font size.
+const W = [278, 278, 355, 556, 556, 889, 667, 191, 333, 333, 389, 584, 278, 333, 278, 278, ...Array(10).fill(556), 278, 278, 584, 584, 584, 556, 1015,
+  667, 667, 722, 722, 667, 611, 778, 722, 278, 500, 667, 556, 833, 722, 778, 667, 778, 722, 667, 611, 722, 667, 944, 667, 667, 611, 278, 278, 278, 469, 556, 333,
+  556, 556, 500, 556, 556, 278, 556, 556, 222, 222, 500, 222, 833, 556, 556, 556, 556, 333, 500, 278, 556, 500, 722, 500, 500, 500, 334, 260, 334, 584];
+const width = (s, size, bold) => [...plain(s)].reduce((w, c) => w + (W[c.charCodeAt(0) - 32] ?? 667), 0) * size / 1000 * (bold && /[a-z]/i.test(s) ? 1.08 : 1);
+
+export const text = (x, y, s, size = 10, bold = false, grey = false) => `BT ${grey ? '0.38' : '0.1'} g /F${bold ? 2 : 1} ${size} Tf ${x} ${y} Td (${plain(s).replace(/[\\()]/g, '\\$&')}) Tj ET`;
+export const right = (x, y, v, size = 10, bold = false) => text(x - width(money(v), size, bold), y, money(v), size, bold);
+export const line = (y, x1 = 48, x2 = 547) => `0.8 G 0.7 w ${x1} ${y} m ${x2} ${y} l S`;
+export const letterhead = c => [text(48, 782, c.company_name, 17, true), c.company_address ? text(48, 766, c.company_address, 9, false, true) : ''];
+
+export function pdf(pages) {
+  const objects = ['<</Type/Catalog/Pages 2 0 R>>', `<</Type/Pages/Kids[${pages.map((_, i) => `${5 + i * 2} 0 R`).join(' ')}]/Count ${pages.length}>>`,
+    ...['', '-Bold'].map(b => `<</Type/Font/Subtype/Type1/BaseFont/Helvetica${b}/Encoding/WinAnsiEncoding>>`)];
+  pages.forEach((ops, i) => {
+    const s = ops.join('\n');
+    objects.push(`<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]/Resources<</Font<</F1 3 0 R/F2 4 0 R>>>>/Contents ${6 + i * 2} 0 R>>`, `<</Length ${s.length}>>\nstream\n${s}\nendstream`);
+  });
+  let out = '%PDF-1.4\n'; const at = [];
+  objects.forEach((o, i) => { at.push(out.length); out += `${i + 1} 0 obj\n${o}\nendobj\n`; });
+  const table = out.length;
+  out += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${at.map(a => String(a).padStart(10, '0') + ' 00000 n \n').join('')}trailer\n<</Size ${objects.length + 1}/Root 1 0 R>>\nstartxref\n${table}\n%%EOF`;
+  return Uint8Array.from(out, ch => ch.charCodeAt(0)); // every character is one byte, so the offsets above are exact
+}
+
+// Plain text to pages. A line that starts with # is printed bold.
+export function textPdf(body, company) {
+  const pages = []; let page, y;
+  const fresh = () => { page = letterhead(company); page.push(line(752)); y = 726; pages.push(page); };
+  fresh();
+  for (const raw of body.replace(/\r/g, '').split('\n')) {
+    const bold = raw.startsWith('#'), size = bold ? 11.5 : 10.5, words = raw.replace(/^#\s*/, '').split(/\s+/).filter(Boolean);
+    if (!words.length) { y -= 9; continue; }
+    if (bold && y < 110) fresh(); // keep a heading with the text under it
+    let now = '';
+    const put = () => { if (y < 60) fresh(); page.push(text(48, y, now, size, bold)); y -= 15.5; };
+    for (const w of words) { if (now && width(`${now} ${w}`, size, bold) > 499) { put(); now = w; } else now = now ? `${now} ${w}` : w; }
+    put();
+  }
+  if (pages.length > 1) pages.forEach((p, i) => p.push(text(48, 32, `Page ${i + 1} of ${pages.length}`, 8.5, false, true)));
+  return pdf(pages);
+}
