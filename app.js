@@ -1,4 +1,5 @@
 import { api, mode } from './api.js';
+import { payslipPdf, earnings, cuts } from './payslip.js';
 
 const $ = s => document.querySelector(s);
 const app = $('#app'), dialog = $('#dialog');
@@ -11,7 +12,7 @@ const html = (parts, ...vals) => new Safe(parts.reduce((out, p, i) => out + esc(
 
 // ---------- State and dates ----------
 let me, settings, people = [];
-let month, teamTab = 'today', planMonth, planWho = '', allowYear;
+let month, teamTab = 'today', planMonth, planWho = '', allowYear, payMonth;
 const isHr = () => ['admin', 'hr'].includes(me.role);
 const leads = () => isHr() || people.some(p => p.manager_id === me.id);
 const tz = () => settings.timezone;
@@ -23,6 +24,8 @@ const monthEnd = m => new Date(Date.UTC(+m.slice(0, 4), +m.slice(5), 0)).toISOSt
 const range = (a, b) => a === b ? date(a) : `${date(a)} to ${date(b)}`;
 const nameOf = id => people.find(p => p.id === id)?.name ?? 'Unknown';
 const num = n => Number(n);
+const rs = n => (num(n) < 0 ? '-' : '') + '₹' + Math.abs(n).toLocaleString('en-IN');
+const monthName = m => date(m.slice(0, 7) + '-01', { month: 'long', year: 'numeric' });
 const STATUS = {
   P: ['Present', 'good'], HD: ['Half day', 'warn'], A: ['Absent', 'bad'], MP: ['No clock-out', 'warn'], IN: ['Working', 'good'], L: ['Leave', ''],
   HL: ['Half-day leave', ''], HA: ['Half leave, half absent', 'bad'], H: ['Holiday', 'muted'], WO: ['W/O', 'muted'], '': ['Not in yet', 'muted'],
@@ -76,6 +79,7 @@ const pages = {
         <div><b>${n(['L', 'HL', 'HA'])}</b><span>On leave</span></div><div><b>${n([''])}</b><span>Not in yet</span></div></div>
         ${waiting ? html`<a class="btn" href="#team" data-do="approvals">${waiting} leave request${waiting > 1 ? 's' : ''} waiting for you</a>` : ''}</section>` : ''}
       <section class="stack"><h2>Leave left in ${year}</h2>${balanceTiles(balance)}</section>
+      <a class="btn" href="#slips">My salary slips</a>
       ${installed() ? '' : html`<section class="card row"><p class="grow">Add this app to your home screen to open it in one tap.</p><button class="btn" data-do="install">Show me how</button></section>`}`;
   },
 
@@ -127,11 +131,38 @@ const pages = {
 
   async staff() {
     const sorted = people.toSorted((a, b) => b.active - a.active || a.name.localeCompare(b.name));
-    return html`<div class="row"><h1 class="grow">Staff</h1><a class="btn" href="#calendar">Off days</a><a class="btn" href="#settings">Settings</a><button class="btn main" data-do="editStaff">Add employee</button></div>
+    return html`<div class="row"><h1 class="grow">Staff</h1><a class="btn" href="#payroll">Payroll</a><a class="btn" href="#calendar">Off days</a><a class="btn" href="#settings">Settings</a><button class="btn main" data-do="editStaff">Add employee</button></div>
       <ul class="list">${sorted.map(p => html`<li class="row"><div class="grow"><b>${p.name}</b> <span class="muted small">${p.emp_code}</span>
         <p class="small muted">${[p.designation, p.department].filter(Boolean).join(', ')}</p></div>
         ${!p.active ? html`<span class="tag muted">Inactive</span>` : !p.user_id ? html`<span class="tag warn">No login yet</span>` : ''}
         <button class="btn" data-do="viewStaff" data-id="${p.id}">Open</button></li>`)}</ul>`;
+  },
+
+  async slips() {
+    const mine = await api.rpc('my_payslips', {}); mine.forEach(r => slips.set(r.employee_id + r.month, r));
+    return html`<h1>My salary slips</h1>${mine.length ? html`<ul class="list">${mine.map(r => html`<li class="row"><div class="grow"><b>${monthName(r.month)}</b>
+      <p class="small muted">${num(r.paid_days)} of ${r.days} days paid</p></div><b>${rs(r.net)}</b><button class="btn" data-do="slip" data-key="${r.employee_id + r.month}">Open</button></li>`)}</ul>`
+      : html`<p class="muted">Your slip appears here once HR finalises the month.</p>`}`;
+  },
+
+  async payroll() {
+    payMonth ??= today().slice(0, 7);
+    const m = payMonth + '-01', rows = await api.rpc('payroll', { p_month: m }), final = rows[0]?.finalised_at, ended = today() > monthEnd(payMonth);
+    rows.forEach(r => slips.set(r.employee_id + r.month, r));
+    const sum = k => rows.reduce((t, r) => t + num(r[k]), 0);
+    const without = final ? [] : people.filter(p => p.active && p.joining_date <= monthEnd(payMonth) && !rows.some(r => r.employee_id === p.id));
+    const notes = r => [num(r.net) < 0 && 'Deductions are more than the salary', !r.account_number && 'No bank account', !final && r.no_clock_out && `${r.no_clock_out} day(s) without clock-out, counted as worked`].filter(Boolean).join('. ');
+    return html`<div class="row"><h1 class="grow">Payroll</h1><label>Month<input type="month" data-change="payMonth" value="${payMonth}" max="${today().slice(0, 7)}"></label></div>
+      <p>${final ? html`<span class="good">Finalised on ${date(new Date(final).toLocaleDateString('en-CA', { timeZone: tz() }), { day: 'numeric', month: 'short', year: 'numeric' })}.</span> Employees can see their slips.`
+        : `Draft. Employees cannot see it yet. ${ended ? 'Check each person, then finalise.' : `You can finalise after ${date(monthEnd(payMonth), { day: 'numeric', month: 'long' })}.`}`}</p>
+      ${!final && settings.attendance_from > m ? html`<p class="warn">Attendance is counted from ${date(settings.attendance_from, { day: 'numeric', month: 'short', year: 'numeric' })}. Earlier days are paid in full.</p>` : ''}
+      <div class="stats money"><div><b>${rows.length}</b><span>Employees</span></div><div><b>${rs(sum('net'))}</b><span>Net pay</span></div><div><b>${rs(sum('total_deductions'))}</b><span>Deductions</span></div><div><b>${rs(sum('employer_pf') + sum('employer_esi'))}</b><span>Company PF and ESI</span></div></div>
+      ${rows.length || without.length ? html`<ul class="list">${rows.map(r => html`<li class="row"><div class="grow"><b>${r.name}</b><p class="small muted">${num(r.paid_days)} of ${r.days} days paid</p>${notes(r) ? html`<p class="small warn">${notes(r)}</p>` : ''}</div>
+        <b>${rs(r.net)}</b><button class="btn" data-do="slip" data-key="${r.employee_id + r.month}">Open</button></li>`)}
+        ${without.map(p => html`<li class="row"><div class="grow"><b>${p.name}</b><p class="small warn">No salary set, so not included</p></div><button class="btn" data-do="salary" data-id="${p.id}">Set salary</button></li>`)}</ul>` : ''}
+      <div class="row">${rows.length ? html`<button class="btn" data-do="payExcel">Payroll Excel</button>` : ''}${final ? html`<button class="btn main" data-do="bankExcel">Bank transfer Excel</button>` : ''}
+        ${!final && ended && rows.length ? html`<button class="btn main" data-do="finalise">Finalise ${monthName(m)}</button>` : ''}
+        ${final && me.role === 'admin' ? html`<button class="btn danger" data-do="reopen">Reopen month</button>` : ''}</div>`;
   },
 
   async calendar() {
@@ -164,6 +195,15 @@ const pages = {
         <label>Delete selfies after (days)<input type="number" min="30" name="selfie_days" value="${s.selfie_days}" required></label></div>
         <p class="small muted">Working less than the half-day hours counts as absent. Changes also apply to past months, so download old reports first.</p>
         <button class="btn main">Save hours</button></form>
+      <form class="card stack" data-form="paySettings"><h2>Payroll</h2><div class="fields">
+        <label>Company address on salary slips<input name="company_address" maxlength="100" value="${s.company_address}"></label>
+        <label>PF from employee (%)<input type="number" step="0.01" min="0" max="100" name="pf_percent" value="${num(s.pf_percent)}" required></label>
+        <label>PF from company (%)<input type="number" step="0.01" min="0" max="100" name="employer_pf_percent" value="${num(s.employer_pf_percent)}" required></label>
+        <label>PF salary limit (₹)<input type="number" min="0" name="pf_ceiling" value="${num(s.pf_ceiling)}" required></label>
+        <label>ESI from employee (%)<input type="number" step="0.01" min="0" max="100" name="esi_percent" value="${num(s.esi_percent)}" required></label>
+        <label>ESI from company (%)<input type="number" step="0.01" min="0" max="100" name="employer_esi_percent" value="${num(s.employer_esi_percent)}" required></label></div>
+        <p class="small muted">PF and ESI are taken only from people who have them switched on in Staff > Salary. Finalised months do not change.</p>
+        <button class="btn main">Save payroll settings</button></form>
       <form class="card stack" data-form="leaveTypes"><h2>Yearly leave for everyone</h2><div class="fields">${types.filter(t => t.has_balance).map(t =>
         html`<label>${t.name} (${t.code})<input type="number" step="0.5" min="0" name="${t.code}" value="${num(t.yearly_days)}" required></label>`)}</div>
         <p class="small muted">To give one person a different number, open them in Staff.</p><button class="btn main">Save leave</button></form>
@@ -209,10 +249,19 @@ async function jpeg(source, w, h, max, quality) {
   return new Promise(done => c.toBlob(done, 'image/jpeg', quality));
 }
 
+async function loadExcel() {
+  if (!window.XLSX) await new Promise((ok, no) => { const s = document.createElement('script'); s.src = './vendor/xlsx.js'; s.onload = ok; s.onerror = () => no(new Error('Could not load the Excel tool')); document.head.append(s); });
+  return window.XLSX;
+}
+async function saveSheet(file, name, data) {
+  const X = await loadExcel(), book = X.utils.book_new(), sheet = X.utils.aoa_to_sheet(data);
+  sheet['!cols'] = data[0].map((_, i) => ({ wch: Math.max(...data.map(r => String(r[i] ?? '').length)) + 2 }));
+  X.utils.book_append_sheet(book, sheet, name); X.writeFile(book, file);
+}
+
 async function excel() {
   const rows = await report(month + '-01', monthEnd(month)), sums = summarise(rows);
-  if (!window.XLSX) await new Promise((ok, no) => { const s = document.createElement('script'); s.src = './vendor/xlsx.js'; s.onload = ok; s.onerror = () => no(new Error('Could not load the Excel tool')); document.head.append(s); });
-  const X = window.XLSX, book = X.utils.book_new();
+  const X = await loadExcel(), book = X.utils.book_new();
   const add = (name, data, widths) => { const s = X.utils.aoa_to_sheet(data); s['!cols'] = widths.map(wch => ({ wch })); X.utils.book_append_sheet(book, s, name); };
   const days = Array.from({ length: +monthEnd(month).slice(8) }, (_, i) => `${month}-${String(i + 1).padStart(2, '0')}`);
   const at = new Map(rows.map(r => [r.employee_id + r.day, r]));
@@ -271,7 +320,7 @@ async function staffDialog(id) {
   open(html`<div class="stack"><div class="row">${photo ? html`<img class="photo" src="${photo}" alt="Photo of ${p.name}">` : ''}<div class="grow"><h1>${p.name}</h1>
       <p class="muted">${p.emp_code}. ${p.designation ?? ''}</p><p class="small">${p.email}<br>${p.mobile ?? ''}</p>
       <p class="small muted">Joined ${date(p.joining_date, { day: 'numeric', month: 'short', year: 'numeric' })}. Reports to ${p.manager_id ? nameOf(p.manager_id) : 'no one'}.</p><p class="small muted">Week off: ${offText(p)}</p></div></div>
-    <div class="row"><button class="btn" data-do="editStaff" data-id="${id}">Edit details</button>
+    <div class="row"><button class="btn" data-do="editStaff" data-id="${id}">Edit details</button><button class="btn" data-do="salary" data-id="${id}">Salary</button>
       ${p.active && !locked && id !== me.id ? html`<button class="btn" data-do="staffLogin" data-id="${id}">${p.user_id ? 'Reset password' : 'Create login'}</button>` : ''}
       <label class="btn">${photo ? 'Change photo' : 'Add photo'} (up to 1 MB)<input type="file" accept="image/*" hidden data-change="photo" data-id="${id}"></label></div>
     <section class="stack"><h2>Documents (HR only)</h2>${docs.filter(d => d.employee_id === id).map(d => html`<div class="row"><span class="grow">${d.kind}</span>
@@ -299,6 +348,46 @@ function staffForm(id) {
     ${id ? html`<label>Last working day<input type="date" name="exit_date" value="${p.exit_date}"></label>` : ''}</div>
     ${id && id !== me.id ? html`<label class="check"><input type="checkbox" name="active" ${p.active ? 'checked' : ''}>Can use the app (untick when someone leaves)</label>` : ''}
     <div class="row">${closeBtn}<button class="btn main">Save</button></div></form>`);
+}
+
+// ---------- Pay ----------
+const slips = new Map(); // slips shown on screen
+const slipFile = s => new File([payslipPdf(s, settings, monthName(s.month))], `Salary-slip-${s.month.slice(0, 7)}-${s.name.replace(/[^\w]+/g, '-')}.pdf`, { type: 'application/pdf' });
+const editPay = id => isHr() && (me.role === 'admin' || (id !== me.id && people.find(p => p.id === id)?.role !== 'admin'));
+function slipDialog(s) {
+  const rows = list => list.map(([k, v]) => html`<tr><td>${k}</td><td class="n">${rs(v)}</td></tr>`);
+  const items = [...s.additions, ...s.deductions.map(i => ({ ...i, amount: -i.amount }))], edit = !s.finalised_at && editPay(s.employee_id), e = earnings(s), c = cuts(s);
+  open(html`<div class="stack"><div><h1>${s.name}</h1><p class="muted">${monthName(s.month)}${s.finalised_at ? '' : ' (draft)'}</p></div>
+    <p>${num(s.paid_days)} of ${s.days} days paid${num(s.unpaid_days) ? `, ${num(s.unpaid_days)} unpaid` : ''}. Full monthly salary ${rs(s.monthly)}.</p>
+    <div class="scroll"><table><tbody>${rows(e)}<tr><th>Total earnings</th><th class="n">${rs(num(s.net) + num(s.total_deductions))}</th></tr>${rows(c)}<tr><th>Total deductions</th><th class="n">${rs(s.total_deductions)}</th></tr><tr><th>Net pay</th><th class="n">${rs(s.net)}</th></tr></tbody></table></div>
+    ${edit ? html`${items.map(i => html`<div class="row"><span class="grow">${i.label}: ${rs(i.amount)}</span><button class="btn" data-do="removeItem" data-id="${i.id}" data-key="${s.employee_id + s.month}">Remove</button></div>`)}
+      <form class="stack" data-form="payItem" data-emp="${s.employee_id}" data-month="${s.month}"><h2>Add to this month only</h2><div class="fields"><label>Type<select name="sign"><option value="1">Addition (incentive, bonus)</option><option value="-1">Deduction (advance, loan)</option></select></label>
+        <label>Name on the slip<input name="label" maxlength="40" required></label><label>Amount (₹)<input type="number" min="1" step="1" name="amount" required></label></div><button class="btn">Add</button></form>` : ''}
+    <div class="row">${closeBtn}${isHr() ? html`<button class="btn" data-do="salary" data-id="${s.employee_id}">Salary and bank</button>` : ''}
+      ${s.finalised_at ? html`${navigator.canShare?.({ files: [new File([''], 'a.pdf', { type: 'application/pdf' })] }) ? html`<button class="btn" data-do="shareSlip" data-key="${s.employee_id + s.month}">Share</button>` : ''}<button class="btn main" data-do="slipPdf" data-key="${s.employee_id + s.month}">Download PDF</button>` : ''}</div></div>`);
+}
+async function openSlip(emp, m) { // after a change: fetch the new figures
+  for (const r of await api.rpc('payroll', { p_month: m })) slips.set(r.employee_id + r.month, r);
+  slipDialog(slips.get(emp + m)); await render();
+}
+async function salaryDialog(id) {
+  const [history, [bank = {}]] = await Promise.all([api.rpc('salary_history', { p_employee: id }), api.rpc('get_pay_details', { p_employee: id })]);
+  const now = history[0], edit = editPay(id), p = people.find(x => x.id === id), total = h => num(h.basic) + num(h.hra) + num(h.conveyance) + num(h.other);
+  const money = (name, label) => html`<label>${label}<input type="number" min="0" step="1" name="${name}" value="${now ? num(now[name]) : ''}" ${name === 'basic' ? 'required' : ''}></label>`;
+  open(html`<div class="stack"><div><h1>Salary: ${p.name}</h1><p class="muted">Only HR and Admin can see this.</p></div>
+    ${history.map(h => html`<div class="row"><span class="grow"><b>${rs(total(h))}</b> a month from ${monthName(h.effective_from)}<br><span class="small muted">${[h.pf && 'PF', h.esi && 'ESI', num(h.tds) && `TDS ${rs(h.tds)}`].filter(Boolean).join(', ') || 'No PF, ESI or TDS'}</span></span>
+      ${edit ? html`<button class="btn" data-do="removeSalary" data-id="${id}" data-from="${h.effective_from}">Remove</button>` : ''}</div>`)}
+    ${edit ? html`<form class="stack" data-form="salary" data-id="${id}"><h2>${now ? 'Change salary' : 'Set salary'}</h2><div class="fields">
+      <label>Applies from<input type="month" name="from" value="${now || p.joining_date > today() ? (now ? today() : p.joining_date).slice(0, 7) : [p.joining_date, settings.attendance_from].sort()[1].slice(0, 7)}" required></label>
+      ${money('basic', 'Basic a month (₹)')}${money('hra', 'House rent allowance (₹)')}${money('conveyance', 'Conveyance (₹)')}${money('other', 'Other allowance (₹)')}${money('tds', 'TDS a month (₹)')}</div>
+      <label class="check"><input type="checkbox" name="pf" ${now?.pf ? 'checked' : ''}>Deduct PF</label><label class="check"><input type="checkbox" name="esi" ${now?.esi ? 'checked' : ''}>Deduct ESI (usually for salaries up to ₹21,000)</label>
+      <p class="small muted">Ask your accountant for the TDS amount. For a raise, choose the month it starts and the older months stay as they were.</p><button class="btn main">Save salary</button></form>
+    <form class="stack" data-form="payDetails" data-id="${id}"><h2>Bank and ID numbers</h2><div class="fields">
+      <label>Name on the account<input name="account_name" value="${bank.account_name}"></label><label>Account number<input name="account_number" inputmode="numeric" pattern="[0-9A-Za-z ]{6,24}" value="${bank.account_number}"></label>
+      <label>IFSC (11 characters)<input name="ifsc" pattern="[A-Za-z]{4}0[A-Za-z0-9]{6}" value="${bank.ifsc}"></label><label>Bank name<input name="bank_name" value="${bank.bank_name}"></label>
+      <label>PAN<input name="pan" pattern="[A-Za-z]{5}[0-9]{4}[A-Za-z]" value="${bank.pan}"></label><label>PF number (UAN, 12 digits)<input name="uan" inputmode="numeric" pattern="[0-9 ]{12,15}" value="${bank.uan}"></label>
+      <label>ESI number<input name="esi_number" value="${bank.esi_number}"></label></div><button class="btn">Save bank details</button></form>`
+      : html`<p>${id === me.id ? 'Ask an admin to change your own pay.' : 'Only an admin can change this.'}</p>`}${closeBtn}</div>`);
 }
 
 async function leaveForm(who, day) {
@@ -390,6 +479,40 @@ const actions = {
     if (!confirm(`Permanently delete this ${b.kind}? It cannot be recovered.`)) return;
     await api.removeFiles('documents', [b.path]); await api.remove('documents', 'id', b.id); toast('Document deleted'); await staffDialog(b.emp);
   },
+  slip: b => slipDialog(slips.get(b.key)),
+  salary: b => salaryDialog(b.id),
+  async removeSalary(b) {
+    if (!confirm(`Remove the salary that starts in ${monthName(b.from)}? Finalised months do not change.`)) return;
+    await api.rpc('remove_salary', { p_employee: b.id, p_from: b.from }); await render(); await salaryDialog(b.id);
+  },
+  async removeItem(b) { await api.rpc('remove_pay_item', { p_id: b.id }); await openSlip(b.key.slice(0, -10), b.key.slice(-10)); },
+  slipPdf(b) {
+    const f = slipFile(slips.get(b.key)), a = document.createElement('a');
+    a.href = URL.createObjectURL(f); a.download = f.name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+  },
+  shareSlip: b => navigator.share({ files: [slipFile(slips.get(b.key))] }).catch(e => { if (e.name !== 'AbortError') throw e; }),
+  async finalise() {
+    const rows = await api.rpc('payroll', { p_month: payMonth + '-01' }), open = rows.filter(r => r.no_clock_out).length;
+    if (!confirm(`Finalise ${monthName(payMonth)} for ${rows.length} employee(s), ${rs(rows.reduce((t, r) => t + num(r.net), 0))} in total?${open ? ` ${open} of them have days without a clock-out, counted as worked.` : ''} They will be able to see their slips.`)) return;
+    await api.rpc('finalise_payroll', { p_month: payMonth + '-01' }); toast('Payroll finalised'); await render();
+  },
+  async reopen() {
+    if (!confirm(`Reopen ${monthName(payMonth)}? Employees will not see these slips until you finalise again. The figures will be worked out afresh.`)) return;
+    await api.rpc('reopen_payroll', { p_month: payMonth + '-01' }); toast('Month reopened'); await render();
+  },
+  async bankExcel() {
+    const rows = (await api.rpc('payroll', { p_month: payMonth + '-01' })).filter(r => num(r.net) > 0), ready = rows.filter(r => r.account_number && r.ifsc);
+    if (!ready.length) throw new Error('Nobody in this month had both an account number and IFSC');
+    await saveSheet(`Bank-transfer-${payMonth}.xlsx`, 'Transfer', [['Beneficiary name', 'Account number', 'IFSC', 'Amount', 'Bank', 'Remark'], ...ready.map(r => [r.account_name || r.name, r.account_number, r.ifsc, num(r.net), r.bank_name, `Salary ${monthName(payMonth)}`])]);
+    const left = rows.filter(r => !ready.includes(r)).map(r => r.name);
+    if (left.length) alert(`Not in the file, because the bank details were missing when the month was finalised: ${left.join(', ')}`);
+  },
+  async payExcel() {
+    const rows = await api.rpc('payroll', { p_month: payMonth + '-01' }), add = (r, k) => r[k].reduce((t, i) => t + num(i.amount), 0);
+    const cols = [['Code', r => r.emp_code], ['Name', r => r.name], ['Department', r => r.department], ['Days', r => r.days], ['Paid days', r => num(r.paid_days)], ['Monthly salary', r => num(r.monthly)], ['Basic', r => num(r.basic)], ['HRA', r => num(r.hra)], ['Conveyance', r => num(r.conveyance)], ['Other', r => num(r.other)], ['Additions', r => add(r, 'additions')],
+      ['PF', r => num(r.pf)], ['ESI', r => num(r.esi)], ['TDS', r => num(r.tds)], ['Other deductions', r => add(r, 'deductions')], ['Net pay', r => num(r.net)], ['Company PF', r => num(r.employer_pf)], ['Company ESI', r => num(r.employer_esi)], ['PAN', r => r.pan], ['UAN', r => r.uan], ['ESI number', r => r.esi_number]];
+    await saveSheet(`Payroll-${payMonth}${rows[0]?.finalised_at ? '' : '-draft'}.xlsx`, 'Payroll', [cols.map(c => c[0]), ...rows.map(r => cols.map(c => c[1](r)))]);
+  },
   async removeHoliday(b) { await api.remove('holidays', 'day', b.id); await render(); },
   async install() {
     if (installPrompt) { installPrompt.prompt(); installPrompt = null; return; }
@@ -455,6 +578,20 @@ const forms = {
     if (row.full_day_hours <= row.half_day_hours) throw new Error('Full-day hours must be more than half-day hours');
     settings = await api.update('settings', 'id', 1, row); toast('Hours saved');
   },
+  async paySettings(f) {
+    settings = await api.update('settings', 'id', 1, Object.fromEntries([...f].map(([k, v]) => [k, k === 'company_address' ? v.trim() || null : +v]))); toast('Payroll settings saved');
+  },
+  async payItem(f, d) {
+    await api.rpc('add_pay_item', { p_employee: d.emp, p_month: d.month, p_label: f.get('label'), p_amount: +f.get('sign') * +f.get('amount') });
+    await openSlip(d.emp, d.month);
+  },
+  async salary(f, d) {
+    await api.rpc('set_salary', { p_employee: d.id, p_from: f.get('from') + '-01', ...Object.fromEntries(['basic', 'hra', 'conveyance', 'other', 'tds'].map(k => ['p_' + k, +f.get(k)])), p_pf: f.has('pf'), p_esi: f.has('esi') });
+    toast('Salary saved'); await render(); await salaryDialog(d.id);
+  },
+  async payDetails(f, d) {
+    await api.rpc('set_pay_details', { p_employee: d.id, ...Object.fromEntries([...f].map(([k, v]) => ['p_' + k, v])) }); toast('Bank details saved'); await render();
+  },
   async leaveTypes(f) { for (const [code, v] of f) await api.update('leave_types', 'code', code, { yearly_days: +v }); toast('Leave saved'); },
   async holiday(f) { await api.upsert('holidays', { day: f.get('day'), name: f.get('name').trim() }); toast('Holiday added'); await render(); },
 };
@@ -462,6 +599,7 @@ const forms = {
 const changes = {
   planWho: el => { planWho = el.value; return render(); },
   planMonth: el => { if (el.value) { planMonth = el.value; return render(); } },
+  payMonth: el => { if (el.value) { payMonth = el.value; return render(); } },
   allowYear: el => { allowYear = +el.value; return staffDialog(el.dataset.id); },
   month: el => { if (el.value) { month = el.value; return render(); } },
   async photo(el) {
@@ -494,10 +632,10 @@ let turn = 0;
 async function render() {
   const nav = [['home', 'Home'], ['attendance', 'Attendance'], ['leave', 'Leave'], ...(leads() ? [['team', 'Team']] : []), ...(isHr() ? [['staff', 'Staff']] : [])];
   let page = location.hash.slice(1) || 'home';
-  if (!nav.some(n => n[0] === page) && !(['settings', 'calendar'].includes(page) && isHr())) page = 'home';
+  if (!nav.some(n => n[0] === page) && page !== 'slips' && !(['settings', 'calendar', 'payroll'].includes(page) && isHr())) page = 'home';
   const mine = ++turn, body = await pages[page]();
   if (mine !== turn) return; // a newer tap already won
-  const here = ['settings', 'calendar'].includes(page) ? 'staff' : page;
+  const here = page === 'slips' ? 'home' : ['settings', 'calendar', 'payroll'].includes(page) ? 'staff' : page;
   app.innerHTML = html`<header><img src="./icon-192.png" alt=""><b>LSR HRMS</b><button data-do="account">Account</button></header>
     ${mode === 'demo' ? html`<p class="demo">Demo with invented data. It resets when the demo restarts.</p>` : ''}
     <nav aria-label="Main">${nav.map(([k, t]) => html`<a href="#${k}" ${k === here ? new Safe('aria-current="page"') : ''}>${t}</a>`)}</nav><main>${body}</main>`;

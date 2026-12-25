@@ -44,6 +44,8 @@ nav a[aria-current] { color: var(--ink); font-weight: 650; border-top-color: var
 .stats div { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: .6rem .7rem; }
 .stats b { display: block; font-size: 1.35rem; font-variant-numeric: tabular-nums; } .stats span { font-size: .82rem; color: var(--muted); }
 
+.stats.money { grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); }
+
 ul.list { list-style: none; margin: 0; padding: 0; background: var(--card); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
 ul.list > li { padding: .7rem 1rem; border-top: 1px solid var(--line); } ul.list > li:first-child { border-top: 0; }
 .tag { font-size: .82rem; font-weight: 600; white-space: nowrap; }
