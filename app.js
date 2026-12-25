@@ -1,10 +1,26 @@
-import { api, mode } from './api.js';
+import { api as server, mode } from './api.js';
 import { payslipPdf, earnings, cuts } from './payslip.js';
 import { textPdf } from './pdf.js';
 import { LETTERS, draft } from './letters.js';
 
 const $ = s => document.querySelector(s);
-const app = $('#app'), dialog = $('#dialog');
+const app = $('#app'), dialog = $('#dialog'), loader = $('#loader');
+
+// ---------- Loading sign: the L logo and dots, once something has taken 0.3 seconds ----------
+let waiting = 0, showTimer, hideTimer;
+function showLoader(on) {
+  loader.classList.toggle('on', on);
+  if (!on) loader.classList.remove('first');
+  try { loader[on ? 'showPopover' : 'hidePopover'](); } catch { /* older phones: it still shows, but under an open pop-up */ }
+}
+function wait(promise) {
+  waiting++; clearTimeout(hideTimer); showTimer ??= setTimeout(showLoader, 300, true);
+  const done = () => { if (--waiting) return; hideTimer = setTimeout(() => { clearTimeout(showTimer); showTimer = undefined; showLoader(false); }, 60); };
+  promise.then(done, done);
+  return promise;
+}
+// Every request to the server goes through wait(), so no page or button has to remember to.
+const api = server && Object.fromEntries(Object.entries(server).map(([k, f]) => [k, (...a) => wait(Promise.resolve(f(...a)))]));
 
 // ---------- Safe HTML: every value is escaped unless it is itself made by html`` ----------
 class Safe { constructor(s) { this.s = s; } toString() { return this.s; } }
@@ -282,14 +298,14 @@ async function loadExcel() {
   return window.XLSX;
 }
 async function saveSheet(file, name, data) {
-  const X = await loadExcel(), book = X.utils.book_new(), sheet = X.utils.aoa_to_sheet(data);
+  const X = await wait(loadExcel()), book = X.utils.book_new(), sheet = X.utils.aoa_to_sheet(data);
   sheet['!cols'] = data[0].map((_, i) => ({ wch: Math.max(...data.map(r => String(r[i] ?? '').length)) + 2 }));
   X.utils.book_append_sheet(book, sheet, name); X.writeFile(book, file);
 }
 
 async function excel() {
   const rows = await report(month + '-01', monthEnd(month)), sums = summarise(rows);
-  const X = await loadExcel(), book = X.utils.book_new();
+  const X = await wait(loadExcel()), book = X.utils.book_new();
   const add = (name, data, widths) => { const s = X.utils.aoa_to_sheet(data); s['!cols'] = widths.map(wch => ({ wch })); X.utils.book_append_sheet(book, s, name); };
   const days = Array.from({ length: +monthEnd(month).slice(8) }, (_, i) => `${month}-${String(i + 1).padStart(2, '0')}`);
   const at = new Map(rows.map(r => [r.employee_id + r.day, r]));
@@ -736,6 +752,7 @@ async function render() {
 }
 
 async function cleanOldSelfies() {
+  const api = server; // in the background, so without the loading sign
   const paths = (await api.rpc('old_selfies', {})).map(r => r.path);
   if (!paths.length) return;
   await api.removeFiles('selfies', paths); await api.rpc('clear_selfie_links', { p_paths: paths });
@@ -754,4 +771,4 @@ async function start() {
   if (isHr()) cleanOldSelfies().catch(e => console.warn('Selfie clean-up:', e.message));
 }
 if ('serviceWorker' in navigator && mode === 'live') navigator.serviceWorker.register('./sw.js').catch(e => console.warn('Offline helper:', e.message));
-start().catch(e => { app.innerHTML = html`<div class="login"><h1>Could not open the app</h1><p>${e.message}</p><button class="btn main">Try again</button></div>`; app.querySelector('button').onclick = () => location.reload(); });
+wait(start()).catch(e => { app.innerHTML = html`<div class="login"><h1>Could not open the app</h1><p>${e.message}</p><button class="btn main">Try again</button></div>`; app.querySelector('button').onclick = () => location.reload(); });
