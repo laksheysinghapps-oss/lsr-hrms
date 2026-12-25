@@ -2,25 +2,32 @@ import { api as server, mode } from './api.js';
 import { payslipPdf, earnings, cuts } from './payslip.js';
 import { textPdf } from './pdf.js';
 import { LETTERS, draft } from './letters.js';
+import { themeFor, celebrate } from './themes.js';
 
 const $ = s => document.querySelector(s);
 const app = $('#app'), dialog = $('#dialog'), loader = $('#loader');
 
 // ---------- Loading sign: the L logo and dots, once something has taken 0.3 seconds ----------
-let waiting = 0, showTimer, hideTimer;
+let waiting = 0, showTimer, hideTimer, quiet = false;
 function showLoader(on) {
   loader.classList.toggle('on', on);
   if (!on) loader.classList.remove('first');
   try { loader[on ? 'showPopover' : 'hidePopover'](); } catch { /* older phones: it still shows, but under an open pop-up */ }
 }
 function wait(promise) {
+  if (quiet) return promise; // loading ahead in the background
   waiting++; clearTimeout(hideTimer); showTimer ??= setTimeout(showLoader, 300, true);
   const done = () => { if (--waiting) return; hideTimer = setTimeout(() => { clearTimeout(showTimer); showTimer = undefined; showLoader(false); }, 60); };
   promise.then(done, done);
   return promise;
 }
 // Every request to the server goes through wait(), so no page or button has to remember to.
-const api = server && Object.fromEntries(Object.entries(server).map(([k, f]) => [k, (...a) => wait(Promise.resolve(f(...a)))]));
+const READS = ['uid', 'list', 'fileUrl', 'rpcAll', 'open_app', 'leave_balance', 'my_missed_days', 'my_payslips', 'payroll', 'month_plan', 'salary_history', 'get_pay_details'];
+const api = server && Object.fromEntries(Object.entries(server).map(([k, f]) => [k, (...a) => {
+  const p = Promise.resolve(f(...a));
+  if (!READS.includes(k === 'rpc' ? a[0] : k)) { forget(); p.then(forget, forget); } // something was saved, so pages kept ready are out of date
+  return wait(p);
+}]));
 
 // ---------- Safe HTML: every value is escaped unless it is itself made by html`` ----------
 class Safe { constructor(s) { this.s = s; } toString() { return this.s; } }
@@ -29,7 +36,7 @@ const esc = v => v instanceof Safe ? v.s : Array.isArray(v) ? v.map(esc).join(''
 const html = (parts, ...vals) => new Safe(parts.reduce((out, p, i) => out + esc(vals[i - 1]) + p));
 
 // ---------- State and dates ----------
-let me, settings, people = [];
+let me, settings, people = [], holidays = [], leaveTypes = [], opening;
 let month, teamTab = 'today', planMonth, planWho = '', leaveDay, payMonth, histWho = '', histYear;
 const isHr = () => ['admin', 'hr'].includes(me.role);
 const leads = () => isHr() || people.some(p => p.manager_id === me.id);
@@ -78,24 +85,26 @@ function passwordScreen() {
 const pages = {
   async home() {
     const d = today();
-    const [missed, rows, balance, requests] = await Promise.all([
+    const ready = opening; opening = null; // came with the first request
+    const [missed, rows, balance, requests] = ready ? [ready.missed, ready.rows, ready.balance, ready.requests] : await Promise.all([
       api.rpc('my_missed_days', {}), report(d, d), api.rpc('leave_balance', { p_employee: me.id }), leads() ? api.list('leave_requests', 'created_at', true) : []]);
     const mine = rows.find(r => r.employee_id === me.id);
     const team = rows.filter(r => r.employee_id !== me.id);
     const waiting = requests.filter(r => r.status === 'pending' && r.employee_id !== me.id).length;
-    const n = s => team.filter(r => s.includes(r.status)).length;
+    const n = s => team.filter(r => s.includes(r.status)).length, started = d >= settings.attendance_from;
     return html`<div><h1>Hello, ${me.name}</h1><p class="muted">${date(d, { weekday: 'long', day: 'numeric', month: 'long' })}</p></div>
-      <section class="card punch stack">
+      ${!started ? html`<section class="card punch"><p>Attendance starts on <b>${date(settings.attendance_from, { weekday: 'long', day: 'numeric', month: 'long' })}</b>. You can clock in from that day.</p></section>`
+      : html`<section class="card punch stack">
         <div class="row"><div class="grow"><p class="muted small">Clock in</p><time>${time(mine?.in_at)}</time></div>
           <div class="grow"><p class="muted small">Clock out</p><time>${time(mine?.out_at)}</time></div></div>
         ${mine?.out_at ? html`<p>Done for today. You worked ${num(mine.hours).toFixed(1)} hours.</p>`
           : html`<button class="btn gold big" data-do="punch" data-kind="${mine?.in_at ? 'out' : 'in'}">${mine?.in_at ? 'Clock out' : 'Clock in'}</button>
           <p class="muted small">Takes a selfie and your location at this moment only.</p>`}
-      </section>
+      </section>`}
       ${missedNote(missed)}
-      ${leads() ? html`<section class="stack"><h2>Team today</h2><div class="stats">
+      ${leads() && (started || waiting) ? html`<section class="stack">${started ? html`<h2>Team today</h2><div class="stats">
         <div><b>${team.filter(r => r.in_at).length}</b><span>Came in</span></div><div><b>${team.filter(r => r.late).length}</b><span>Late</span></div>
-        <div><b>${n(['L', 'HL', 'HA'])}</b><span>On leave</span></div><div><b>${n([''])}</b><span>Not in yet</span></div></div>
+        <div><b>${n(['L', 'HL', 'HA'])}</b><span>On leave</span></div><div><b>${n([''])}</b><span>Not in yet</span></div></div>` : ''}
         ${waiting ? html`<a class="btn" href="#team" data-do="approvals">${waiting} leave request${waiting > 1 ? 's' : ''} waiting for you</a>` : ''}</section>` : ''}
       <section class="stack"><h2>Leave balance</h2>${balanceTiles(balance)}</section>
       <a class="btn" href="#slips">My salary slips</a>
@@ -110,7 +119,7 @@ const pages = {
   },
 
   async leave() {
-    const [balance, all, holidays] = await Promise.all([
+    let balance, all; [balance, all, holidays] = await Promise.all([
       api.rpc('leave_balance', { p_employee: me.id }), api.list('leave_requests', 'from_day', true), api.list('holidays', 'day')]);
     const mine = all.filter(r => r.employee_id === me.id), next = holidays.filter(h => h.day >= today());
     return html`<div class="row"><h1 class="grow">Leave</h1><a class="btn" href="#history">Leave history</a><button class="btn main" data-do="applyLeave">Apply for leave</button></div>
@@ -184,7 +193,7 @@ const pages = {
     payMonth ??= today().slice(0, 7);
     const m = payMonth + '-01', [rows, runs] = await Promise.all([api.rpc('payroll', { p_month: m }), api.list('payroll_runs', 'month')]);
     const final = rows[0]?.finalised_at, run = runs.find(r => r.month === m), next = n => dayAfter(monthEnd(payMonth), n), ended = today() > next(1);
-    const auto = !run?.by_hand && next(1) >= today().slice(0, 7) + '-01' && payMonth >= settings.attendance_from.slice(0, 7), on = d => date(d, { day: 'numeric', month: 'long' });
+    const auto = !run?.by_hand && next(1) >= today().slice(0, 7) + '-01' && payMonth >= dayAfter(settings.attendance_from, -1).slice(0, 7), on = d => date(d, { day: 'numeric', month: 'long' });
     rows.forEach(r => slips.set(r.employee_id + r.month, r));
     const sum = k => rows.reduce((t, r) => t + num(r[k]), 0);
     const without = people.filter(p => p.active && p.joining_date <= monthEnd(payMonth) && !rows.some(r => r.employee_id === p.id));
@@ -220,7 +229,7 @@ const pages = {
   },
 
   async settings() {
-    const [types, holidays, rates] = await Promise.all([api.list('leave_types', 'code'), api.list('holidays', 'day'), api.list('leave_rates', 'from_month')]);
+    let types, rates; [types, holidays, rates] = await Promise.all([api.list('leave_types', 'code'), api.list('holidays', 'day'), api.list('leave_rates', 'from_month')]);
     const type = c => types.find(t => t.code === c), rate = rates.at(-1);
     const s = settings;
     return html`<h1>Settings</h1>
@@ -470,9 +479,8 @@ async function letterForm(id, kind) {
 }
 
 async function leaveForm(who, day) {
-  const types = await api.list('leave_types', 'code', true);
   open(html`<form class="stack" data-form="leave" data-emp="${who}"><h1>${who ? `Add leave for ${nameOf(who)}` : 'Apply for leave'}</h1><div class="fields">
-    <label>Type<select name="code">${types.map(t => html`<option value="${t.code}">${t.name}</option>`)}</select></label>
+    <label>Type<select name="code">${leaveTypes.map(t => html`<option value="${t.code}">${t.name}</option>`)}</select></label>
     <label>From<input type="date" name="from" value="${day}" required></label><label>To<input type="date" name="to" value="${day}" required></label></div>
     <label class="check"><input type="checkbox" name="half">Half day only</label><label>Reason<textarea name="reason" rows="2" maxlength="500" required></textarea></label>
     <p class="small muted">Week offs and holidays inside these dates are not counted.${who ? ' This leave is approved at once.' : ''}</p>
@@ -735,18 +743,47 @@ document.addEventListener('click', e => { const b = e.target.closest('[data-do]'
 document.addEventListener('submit', e => { const f = e.target.closest('[data-form]'); if (!f) return; e.preventDefault(); const data = new FormData(f); run(e.submitter, () => forms[f.dataset.form](data, f.dataset, f)); });
 document.addEventListener('change', e => { const c = e.target.dataset.change; if (c) run(null, () => changes[c](e.target)); });
 document.addEventListener('input', e => { if (e.target.dataset.input === 'total') $('#split').textContent = splitText(Math.round(+e.target.value)); });
-addEventListener('hashchange', () => { if (me) run(null, render); });
+addEventListener('hashchange', () => { if (me && settings) run(null, () => render(true)); });
 
 // ---------- Start ----------
-let turn = 0;
-async function render() {
+let turn = 0, saves = 0, readyTimer;
+const kept = new Map(), coming = new Map(); // pages ready to show at once: in memory only, gone when the app closes
+function forget() { saves++; kept.clear(); coming.clear(); clearTimeout(readyTimer); if (settings) readyTimer = setTimeout(getReady, 1500); }
+function load(page) { // without the loading sign
+  if (!coming.has(page)) {
+    quiet = true;
+    const p = pages[page](), at = saves; quiet = false;
+    coming.set(page, p);
+    const done = () => { if (coming.get(page) === p) coming.delete(page); };
+    p.then(body => { if (at === saves) kept.set(page, body); done(); }, done);
+  }
+  return coming.get(page);
+}
+// Loads the other pages ahead, so the first tap on each one is instant.
+async function getReady() {
+  const first = ['attendance', 'leave', ...(leads() ? ['team'] : []), ...(isHr() ? ['staff'] : []), 'slips'], then = ['home', 'history', ...(isHr() ? ['payroll', 'settings', 'calendar'] : [])];
+  for (const group of [first, then]) await Promise.allSettled(group.filter(p => !kept.has(p)).map(load));
+}
+async function render(tapped = false) {
   const nav = [['home', 'Home'], ['attendance', 'Attendance'], ['leave', 'Leave'], ...(leads() ? [['team', 'Team']] : []), ...(isHr() ? [['staff', 'Staff']] : [])];
   let page = location.hash.slice(1) || 'home';
   if (!nav.some(n => n[0] === page) && !['slips', 'history'].includes(page) && !(['settings', 'calendar', 'payroll'].includes(page) && isHr())) page = 'home';
-  const mine = ++turn, body = await pages[page]();
+  const mine = ++turn, before = tapped && kept.get(page);
+  if (before) show(page, nav, before);
+  const at = saves, body = await (before ? load(page) : tapped ? wait(load(page)) : pages[page]());
+  if (at === saves) kept.set(page, body);
   if (mine !== turn) return; // a newer tap already won
+  // Already on screen: refresh it only if something changed, and never while someone is filling in a form.
+  if (before && (String(before) === String(body) || $('main')?.contains(document.activeElement) && document.activeElement.matches('input, select, textarea'))) return;
+  show(page, nav, body);
+}
+function show(page, nav, body) {
   const here = page === 'slips' ? 'home' : page === 'history' ? (isHr() ? 'staff' : 'leave') : ['settings', 'calendar', 'payroll'].includes(page) ? 'staff' : page;
-  app.innerHTML = html`<header><img src="./icon-192.png" alt=""><b>LSR HRMS</b><button data-do="account">Account</button></header>
+  const fest = themeFor(today(), holidays), root = document.documentElement;
+  if (fest) { root.dataset.theme = fest.key; celebrate(fest.key); } else delete root.dataset.theme;
+  $('meta[name=theme-color]').content = getComputedStyle(root).getPropertyValue('--head').trim();
+  app.innerHTML = html`<header><img src="./icon-192.png" alt=""><b>LSR HRMS</b><button data-do="account">Profile</button></header>
+    ${fest ? html`<div class="fest"><div>${new Safe(fest.left)}</div><p><b>${fest.greeting}</b><span>${date(fest.day, { weekday: 'long', day: 'numeric', month: 'long' })}</span></p><div>${new Safe(fest.right)}</div></div>` : ''}
     ${mode === 'demo' ? html`<p class="demo">Demo with invented data. It resets when the demo restarts.</p>` : ''}
     <nav aria-label="Main">${nav.map(([k, t]) => html`<a href="#${k}" ${k === here ? new Safe('aria-current="page"') : ''}>${t}</a>`)}</nav><main>${body}</main>`;
 }
@@ -758,17 +795,28 @@ async function cleanOldSelfies() {
   await api.removeFiles('selfies', paths); await api.rpc('clear_selfie_links', { p_paths: paths });
 }
 
+// The files on the phone are replaced only after the app has opened, and used from the next opening.
+async function keepUpToDate() {
+  if (!('serviceWorker' in navigator) || mode !== 'live') return;
+  try {
+    const reg = await navigator.serviceWorker.register('./sw.js');
+    const use = w => { if (w?.state === 'installed') w.postMessage('use-new-version'); else if (w) w.onstatechange = () => use(w); };
+    use(reg.waiting ?? reg.installing); reg.onupdatefound = () => use(reg.installing);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) reg.update().catch(() => {}); });
+  } catch (e) { console.warn('Offline helper:', e.message); }
+}
+
 async function start() {
   if (!api) { app.innerHTML = html`<p class="boot">Setup is not finished: add the Supabase address and key to config.js.</p>`; return; }
   const uid = await api.uid();
   if (!uid) return loginScreen();
-  people = await api.list('employees', 'name'); me = people.find(p => p.user_id === uid);
+  const all = await api.rpc('open_app', {});
+  ({ people, settings, holidays, types: leaveTypes, home: opening } = all); me = people.find(p => p.user_id === uid);
   if (!me) { await api.logout(); loginScreen(); return toast('This login is not active. Please contact HR.'); }
   if (me.must_change_password) return passwordScreen();
-  [settings] = await api.list('settings', 'id');
   month ??= today().slice(0, 7);
   await render();
+  getReady();
   if (isHr()) cleanOldSelfies().catch(e => console.warn('Selfie clean-up:', e.message));
 }
-if ('serviceWorker' in navigator && mode === 'live') navigator.serviceWorker.register('./sw.js').catch(e => console.warn('Offline helper:', e.message));
-wait(start()).catch(e => { app.innerHTML = html`<div class="login"><h1>Could not open the app</h1><p>${e.message}</p><button class="btn main">Try again</button></div>`; app.querySelector('button').onclick = () => location.reload(); });
+wait(start()).finally(keepUpToDate).catch(e => { app.innerHTML = html`<div class="login"><h1>Could not open the app</h1><p>${e.message}</p><button class="btn main">Try again</button></div>`; app.querySelector('button').onclick = () => location.reload(); });

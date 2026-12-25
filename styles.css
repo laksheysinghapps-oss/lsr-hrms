@@ -1,6 +1,6 @@
 :root {
   --ink: #1a1a1a; --muted: #62605b; --line: #dedcd7; --page: #f4f3f1; --card: #fff;
-  --gold: #c9a54a; --gold-text: #7c5212; --good: #1d6b43; --bad: #a93226; --warn: #8a5a00;
+  --head: #1a1a1a; --gold: #c9a54a; --gold-text: #7c5212; --good: #1d6b43; --bad: #a93226; --warn: #8a5a00;
   font: 16px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color: var(--ink);
 }
 * { box-sizing: border-box; }
@@ -13,7 +13,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .muted { color: var(--muted); } .small { font-size: .875rem; }
 .good { color: var(--good); } .bad { color: var(--bad); } .warn { color: var(--warn); }
 
-header { background: var(--ink); color: #fff; padding: calc(.6rem + env(safe-area-inset-top)) 1rem .6rem; display: flex; align-items: center; gap: .6rem; position: sticky; top: 0; z-index: 2; }
+header { background: var(--head); color: #fff; padding: calc(.6rem + env(safe-area-inset-top)) 1rem .6rem; display: flex; align-items: center; gap: .6rem; position: sticky; top: 0; z-index: 2; }
 header img { width: 36px; height: 36px; } header b { flex: 1; }
 header button { background: none; border: 1px solid #6b6862; color: #fff; border-radius: 8px; min-height: 40px; padding: 0 .8rem; cursor: pointer; }
 .demo { background: #f2e49e; padding: .4rem 1rem; font-size: .875rem; text-align: center; }
@@ -33,12 +33,12 @@ nav a[aria-current] { color: var(--ink); font-weight: 650; border-top-color: var
 .row { display: flex; align-items: center; gap: .6rem; flex-wrap: wrap; } .row > .grow { flex: 1; min-width: 0; } .row > h1.grow { min-width: max-content; }
 .stack { display: grid; gap: .8rem; }
 .btn { border: 1px solid #a9a59c; background: var(--card); border-radius: 8px; min-height: 44px; padding: 0 1rem; cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; justify-content: center; }
-.btn.main { background: var(--ink); border-color: var(--ink); color: #fff; font-weight: 600; }
+.btn.main { background: var(--head); border-color: var(--head); color: #fff; font-weight: 600; }
 .btn.gold { background: var(--gold); border-color: var(--gold); font-weight: 700; }
 .btn.big { min-height: 60px; font-size: 1.15rem; width: 100%; }
 .btn.danger { color: var(--bad); border-color: var(--bad); }
 .btn:disabled { opacity: .55; cursor: default; }
-.punch { background: var(--ink); color: #fff; } .punch .muted { color: #c9c5bb; }
+.punch { background: var(--head); color: #fff; } .punch .muted { color: #c9c5bb; }
 .punch time { font-size: 1.6rem; font-weight: 650; font-variant-numeric: tabular-nums; }
 .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(86px, 1fr)); gap: .6rem; }
 .stats div { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: .6rem .7rem; }
@@ -72,6 +72,34 @@ video, .shot { width: 100%; max-height: 50dvh; object-fit: cover; border-radius:
 .login { max-width: 400px; margin: 0 auto; padding: 12vh 1.2rem 2rem; display: grid; gap: 1.2rem; }
 .login img { width: 76px; border-radius: 16px; }
 code { background: #eeece7; padding: .2rem .4rem; border-radius: 5px; user-select: all; font-size: 1rem; }
+/* Holiday themes: chosen in themes.js, shown from 2 days before to 2 days after */
+[data-theme=newyear] { --head: #1c1c50; --gold: #f2c14e; --page: #f3f3fa; }
+[data-theme=republic] { --head: #0b2a6b; --gold: #ff9933; --page: #f5f7f2; }
+[data-theme=independence] { --head: #0b2a6b; --gold: #ff9933; --page: #f5f7f2; }
+[data-theme=holi] { --head: #86125e; --gold: #ffb627; --page: #fdf3f9; }
+[data-theme=ramnavami] { --head: #8a3200; --gold: #ffb02e; --page: #fdf6ec; }
+[data-theme=rakhi] { --head: #8b1538; --gold: #f4b942; --page: #fdf4f3; }
+[data-theme=janmashtami] { --head: #0d3b66; --gold: #45c4b0; --page: #eff6f9; }
+[data-theme=gandhi] { --head: #3f4a38; --gold: #d9a86b; --page: #f6f5ee; }
+[data-theme=dussehra] { --head: #7a1d1d; --gold: #ffa62b; --page: #fcf4ee; }
+[data-theme=diwali] { --head: #3b1054; --gold: #ffb52e; --page: #f9f4fb; }
+[data-theme=govardhan] { --head: #1f5130; --gold: #f6b93b; --page: #f2f8f0; }
+[data-theme=christmas] { --head: #7c1420; --gold: #e6b84f; --page: #f7f5f1; }
+[data-theme=festive] { --head: #4a1942; --gold: #f2b544; --page: #f9f4f8; }
+[data-theme] .btn.gold { color: #1a1a1a; } [data-theme] .punch .muted { color: #efe6da; }
+.fest { display: flex; align-items: center; justify-content: center; gap: .9rem; padding: .55rem 0; overflow: hidden; background: color-mix(in srgb, var(--head) 86%, #fff); color: #fff; }
+.fest div { flex: 1; min-width: 0; display: flex; gap: .7rem; overflow: hidden; } .fest div:first-child { justify-content: flex-end; }
+.fest svg { width: 38px; height: 38px; flex: none; animation: sway 3.5s infinite ease-in-out alternate; } .fest svg:nth-child(even) { animation-delay: -1.7s; }
+.fest p { text-align: center; line-height: 1.25; } .fest b { display: block; font-size: 1.15rem; } .fest span { font-size: .82rem; }
+[data-theme=republic] .fest, [data-theme=independence] .fest { background: #fff; color: #0b2a6b; border-top: 7px solid #ff9933; border-bottom: 7px solid #138808; }
+[data-theme=christmas] .fest { background: #14532d; }
+[data-theme=newyear] .fest svg { animation: twinkle 1.6s infinite ease-in-out alternate; } [data-theme=newyear] .fest svg:nth-child(even) { animation-delay: -.9s; }
+@keyframes twinkle { from { transform: scale(.55) rotate(-12deg); opacity: .45; } to { transform: scale(1.05) rotate(12deg); opacity: 1; } }
+#sky { position: fixed; inset: 0; z-index: 3; pointer-events: none; overflow: hidden; } #sky svg { position: absolute; translate: -50% 0; opacity: 0; animation: burst 1.5s ease-out both; }
+@keyframes burst { 0% { transform: scale(.05); opacity: 0; } 25% { opacity: .95; } 60% { opacity: .8; } 100% { transform: scale(1.15); opacity: 0; } }
+@keyframes sway { from { transform: rotate(-7deg); } to { transform: rotate(7deg); } }
+@media (prefers-reduced-motion: reduce) { .fest svg, [data-theme] .fest svg { animation: none; } }
+
 #loader { display: none; position: fixed; inset: 0; width: 100%; height: 100%; max-width: none; max-height: none; margin: 0; border: 0; padding: 0; z-index: 8;
   background: rgb(244 243 241 / .82); place-content: center; justify-items: center; gap: 1.1rem; pointer-events: none; }
 #loader.on { display: grid; animation: appear .15s; } #loader.first { background: var(--page); animation: none; }

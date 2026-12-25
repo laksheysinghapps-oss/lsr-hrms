@@ -12,14 +12,21 @@
 <link rel="icon" href="./icon-192.png">
 <link rel="apple-touch-icon" href="./icon-180.png">
 <meta name="apple-mobile-web-app-title" content="LSR HRMS">
-<link rel="stylesheet" href="./styles.css?v=10">
+<link rel="stylesheet" href="./styles.css?v=12">
+<link rel="preconnect" href="https://szsnvuwvsifferffzcem.supabase.co" crossorigin>
+<link rel="modulepreload" href="./api.js">
+<link rel="modulepreload" href="./config.js">
+<link rel="modulepreload" href="./payslip.js">
+<link rel="modulepreload" href="./pdf.js">
+<link rel="modulepreload" href="./letters.js">
+<link rel="modulepreload" href="./themes.js">
 </head>
 <body>
 <div id="app"></div>
 <div id="loader" class="on first" popover="manual" role="status" aria-label="Loading"><img src="./icon-192.png" alt="" width="84" height="84"><p aria-hidden="true"><i></i><i></i><i></i></p></div>
 <dialog id="dialog"></dialog>
 <div id="toast" role="status" aria-live="polite"></div>
-<script src="./vendor/supabase.js"></script>
-<script type="module" src="./app.js?v=10"></script>
+<script defer src="./vendor/supabase.js"></script>
+<script type="module" src="./app.js?v=12"></script>
 </body>
 </html>
