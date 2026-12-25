@@ -396,8 +396,12 @@ const actions = {
     open(html`<div class="stack"><h1>Add to home screen</h1><h2>iPhone</h2><ol><li>Open this page in Safari.</li><li>Tap the Share button.</li><li>Choose Add to Home Screen, then Add.</li></ol>
       <h2>Android</h2><ol><li>Open this page in Chrome.</li><li>Tap the three-dot menu.</li><li>Choose Install app or Add to Home screen.</li></ol>${closeBtn}</div>`);
   },
-  account: () => open(html`<div class="stack"><h1>${me.name}</h1><p class="muted">${me.email}<br>${me.emp_code}. ${me.designation ?? ''}</p>
-    <button class="btn" data-do="install">Add to home screen</button><button class="btn" data-do="newPassword">Change password</button><button class="btn danger" data-do="logout">Sign out</button>${closeBtn}</div>`),
+  async account() {
+    const photo = me.photo_path && await api.fileUrl('photos', me.photo_path).catch(() => null);
+    open(html`<div class="stack"><div class="row">${photo ? html`<img class="photo" src="${photo}" alt="Your photo">` : ''}<div class="grow"><h1>${me.name}</h1><p class="muted">${me.email}<br>${me.emp_code}. ${me.designation ?? ''}</p></div></div>
+    <label class="btn">${photo ? 'Change my photo' : 'Add my photo'} (up to 1 MB)<input type="file" accept="image/*" hidden data-change="photo" data-own data-id="${me.id}"></label>
+    <button class="btn" data-do="install">Add to home screen</button><button class="btn" data-do="newPassword">Change password</button><button class="btn danger" data-do="logout">Sign out</button>${closeBtn}</div>`);
+  },
   newPassword: () => { dialog.close(); passwordScreen(); },
   async logout() { await api.logout(); location.hash = ''; location.reload(); },
 };
@@ -466,9 +470,10 @@ const changes = {
     if (file.size > 1024 * 1024) return alert(`This photo is ${(file.size / 1024 / 1024).toFixed(1)} MB. You can upload a photo up to 1 MB. Please choose a smaller one.`);
     const b = await createImageBitmap(file).catch(() => { throw new Error('That file is not a photo this app can open. Use a JPG or PNG.'); }), p = people.find(x => x.id === el.dataset.id), path = `${p.id}/${crypto.randomUUID()}.jpg`;
     await api.upload('photos', path, await jpeg(b, b.width, b.height, 500, .8));
-    await api.update('employees', 'id', p.id, { photo_path: path });
+    const mine = 'own' in el.dataset;
+    if (mine) await api.rpc('set_my_photo', { p_path: path }); else await api.update('employees', 'id', p.id, { photo_path: path });
     if (p.photo_path) await api.removeFiles('photos', [p.photo_path]);
-    await refreshPeople(); await staffDialog(p.id);
+    await refreshPeople(); toast('Photo saved'); await (mine ? actions.account() : staffDialog(p.id));
   },
 };
 
