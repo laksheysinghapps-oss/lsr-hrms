@@ -62,8 +62,8 @@ function passwordScreen() {
 const pages = {
   async home() {
     const d = today();
-    const [rows, balance, requests] = await Promise.all([
-      report(d, d), api.rpc('leave_balance', { p_employee: me.id }), leads() ? api.list('leave_requests', 'created_at', true) : []]);
+    const [missed, rows, balance, requests] = await Promise.all([
+      api.rpc('my_missed_days', {}), report(d, d), api.rpc('leave_balance', { p_employee: me.id }), leads() ? api.list('leave_requests', 'created_at', true) : []]);
     const mine = rows.find(r => r.employee_id === me.id);
     const team = rows.filter(r => r.employee_id !== me.id);
     const waiting = requests.filter(r => r.status === 'pending' && r.employee_id !== me.id).length;
@@ -76,6 +76,7 @@ const pages = {
           : html`<button class="btn gold big" data-do="punch" data-kind="${mine?.in_at ? 'out' : 'in'}">${mine?.in_at ? 'Clock out' : 'Clock in'}</button>
           <p class="muted small">Takes a selfie and your location at this moment only.</p>`}
       </section>
+      ${missedNote(missed)}
       ${leads() ? html`<section class="stack"><h2>Team today</h2><div class="stats">
         <div><b>${team.filter(r => r.in_at).length}</b><span>Came in</span></div><div><b>${team.filter(r => r.late).length}</b><span>Late</span></div>
         <div><b>${n(['L', 'HL', 'HA'])}</b><span>On leave</span></div><div><b>${n([''])}</b><span>Not in yet</span></div></div>
@@ -160,26 +161,29 @@ const pages = {
     const mine = await api.rpc('my_payslips', {}); mine.forEach(r => slips.set(r.employee_id + r.month, r));
     return html`<h1>My salary slips</h1>${mine.length ? html`<ul class="list">${mine.map(r => html`<li class="row"><div class="grow"><b>${monthName(r.month)}</b>
       <p class="small muted">${num(r.paid_days)} of ${r.days} days paid</p></div><b>${rs(r.net)}</b><button class="btn" data-do="slip" data-key="${r.employee_id + r.month}">Open</button></li>`)}</ul>`
-      : html`<p class="muted">Your slip appears here once HR finalises the month.</p>`}`;
+      : html`<p class="muted">Your slip appears here on the 7th of the next month.</p>`}`;
   },
 
   async payroll() {
     payMonth ??= today().slice(0, 7);
-    const m = payMonth + '-01', rows = await api.rpc('payroll', { p_month: m }), final = rows[0]?.finalised_at, ended = today() > monthEnd(payMonth);
+    const m = payMonth + '-01', [rows, runs] = await Promise.all([api.rpc('payroll', { p_month: m }), api.list('payroll_runs', 'month')]);
+    const final = rows[0]?.finalised_at, run = runs.find(r => r.month === m), next = n => dayAfter(monthEnd(payMonth), n), ended = today() > next(1);
+    const auto = !run?.by_hand && next(1) >= today().slice(0, 7) + '-01' && payMonth >= settings.attendance_from.slice(0, 7), on = d => date(d, { day: 'numeric', month: 'long' });
     rows.forEach(r => slips.set(r.employee_id + r.month, r));
     const sum = k => rows.reduce((t, r) => t + num(r[k]), 0);
-    const without = final ? [] : people.filter(p => p.active && p.joining_date <= monthEnd(payMonth) && !rows.some(r => r.employee_id === p.id));
-    const notes = r => [num(r.net) < 0 && 'Deductions are more than the salary', !r.account_number && 'No bank account', !final && r.no_clock_out && `${r.no_clock_out} day(s) without clock-out, counted as worked`].filter(Boolean).join('. ');
+    const without = people.filter(p => p.active && p.joining_date <= monthEnd(payMonth) && !rows.some(r => r.employee_id === p.id));
+    const notes = r => [num(r.net) < 0 && 'Deductions are more than the salary', !r.account_number && 'No bank account', num(r.held_days) && `${num(r.held_days)} day(s) paid while leave is waiting for a decision`, !final && r.no_clock_out && `${r.no_clock_out} day(s) without clock-out, counted as worked`].filter(Boolean).join('. ');
     return html`<div class="row"><h1 class="grow">Payroll</h1><label>Month<input type="month" data-change="payMonth" value="${payMonth}" max="${today().slice(0, 7)}"></label></div>
-      <p>${final ? html`<span class="good">Finalised on ${date(new Date(final).toLocaleDateString('en-CA', { timeZone: tz() }), { day: 'numeric', month: 'short', year: 'numeric' })}.</span> Employees can see their slips.`
-        : `Draft. Employees cannot see it yet. ${ended ? 'Check each person, then finalise.' : `You can finalise after ${date(monthEnd(payMonth), { day: 'numeric', month: 'long' })}.`}`}</p>
+      <p>${final ? html`<span class="good">Finalised on ${date(new Date(final).toLocaleDateString('en-CA', { timeZone: tz() }), { day: 'numeric', month: 'short', year: 'numeric' })}${rows[0].finalised_by ? '' : ' automatically'}.</span> Employees can see their slips.`
+        : `Draft. Employees cannot see it yet. ${ended ? '' : `They can apply for leave until ${on(next(1))}. `}${auto ? `Slips are made automatically ${today() >= next(7) ? 'tonight' : `on ${on(next(7))}`}.` : 'Check each person, then finalise.'}`}</p>
+      ${!final && run?.problem ? html`<p class="warn">The slips could not be made automatically. ${run.problem}. Correct this and they will be made tonight, or finalise now.</p>` : ''}
       ${!final && settings.attendance_from > m ? html`<p class="warn">Attendance is counted from ${date(settings.attendance_from, { day: 'numeric', month: 'short', year: 'numeric' })}. Earlier days are paid in full.</p>` : ''}
       <div class="stats money"><div><b>${rows.length}</b><span>Employees</span></div><div><b>${rs(sum('net'))}</b><span>Net pay</span></div><div><b>${rs(sum('total_deductions'))}</b><span>Deductions</span></div></div>
       ${rows.length || without.length ? html`<ul class="list">${rows.map(r => html`<li class="row"><div class="grow"><b>${r.name}</b><p class="small muted">${num(r.paid_days)} of ${r.days} days paid</p>${notes(r) ? html`<p class="small warn">${notes(r)}</p>` : ''}</div>
         <b>${rs(r.net)}</b><button class="btn" data-do="slip" data-key="${r.employee_id + r.month}">Open</button></li>`)}
-        ${without.map(p => html`<li class="row"><div class="grow"><b>${p.name}</b><p class="small warn">No salary set, so not included</p></div><button class="btn" data-do="salary" data-id="${p.id}">Set salary</button></li>`)}</ul>` : ''}
+        ${without.map(p => html`<li class="row"><div class="grow"><b>${p.name}</b><p class="small warn">No salary set, so ${final ? 'no slip was made' : 'not included'}</p></div><button class="btn" data-do="salary" data-id="${p.id}">Set salary</button></li>`)}</ul>` : ''}
       <div class="row">${rows.length ? html`<button class="btn" data-do="payExcel">Payroll Excel</button>` : ''}${final ? html`<button class="btn main" data-do="bankExcel">Bank transfer Excel</button>` : ''}
-        ${!final && ended && rows.length ? html`<button class="btn main" data-do="finalise">Finalise ${monthName(m)}</button>` : ''}
+        ${!final && ended && rows.length ? html`<button class="btn main" data-do="finalise">Finalise ${monthName(m)} now</button>` : ''}
         ${final && me.role === 'admin' ? html`<button class="btn danger" data-do="reopen">Reopen month</button>` : ''}</div>`;
   },
 
@@ -379,6 +383,14 @@ function staffForm(id) {
 // LSR's salary structure: 50% basic, 33% other allowance, and HRA is whatever is left (17%). No PF, ESI or LWF.
 const split = total => { const basic = Math.round(total * .5), other = Math.round(total * .33); return { basic, hra: total - basic - other, other }; };
 const splitText = total => { if (!(total > 0)) return 'Basic 50%, HRA 17%, Other Allowance 33%.'; const s = split(total); return `Basic ${rs(s.basic)}, HRA ${rs(s.hra)}, Other Allowance ${rs(s.other)}.`; };
+const dayAfter = (d, n) => new Date(Date.parse(d) + n * 864e5).toISOString().slice(0, 10);
+const dayList = list => list.map(c => `${date(c.day, { day: 'numeric', month: 'short' })}${num(c.cut) < 1 ? ' (half)' : ''}`).join(', ');
+// Days that will be cut from the salary, while there is still time to apply for leave.
+function missedNote(missed) {
+  const first = today().slice(0, 8) + '01', part = (list, until) => list.length ? html`<p>${dayList(list)}. Apply by <b>${date(until, { day: 'numeric', month: 'long' })}</b>, or this is cut from your salary.</p>` : '';
+  return missed.length ? html`<section class="card stack"><h2>Days without leave</h2>${part(missed.filter(d => d.day < first), first)}${part(missed.filter(d => d.day >= first), dayAfter(monthEnd(first.slice(0, 7)), 1))}
+    <a class="btn" href="#leave">Apply for leave</a></section>` : '';
+}
 const slips = new Map(); // slips shown on screen
 const localDay = t => t ? new Date(t).toLocaleDateString('en-CA', { timeZone: tz() }) : '';
 const canShare = () => navigator.canShare?.({ files: [new File([''], 'a.pdf', { type: 'application/pdf' })] });
@@ -394,6 +406,7 @@ function slipDialog(s) {
   const items = [...s.additions, ...s.deductions.map(i => ({ ...i, amount: -i.amount }))], edit = !s.finalised_at && editPay(s.employee_id), e = earnings(s), c = cuts(s);
   open(html`<div class="stack"><div><h1>${s.name}</h1><p class="muted">${monthName(s.month)}${s.finalised_at ? '' : ' (draft)'}</p></div>
     <p>${num(s.paid_days)} of ${s.days} days paid${num(s.unpaid_days) ? `, ${num(s.unpaid_days)} unpaid` : ''}. Full monthly salary ${rs(s.monthly)}.</p>
+    ${s.cut_days.length ? html`<p>Days cut: ${[...new Set(s.cut_days.map(c => c.why))].map(w => `${w}: ${dayList(s.cut_days.filter(c => c.why === w))}`).join('. ')}.</p>` : ''}
     <div class="scroll"><table><tbody>${rows(e)}<tr><th>Total earnings</th><th class="n">${rs(num(s.net) + num(s.total_deductions))}</th></tr>${rows(c)}<tr><th>Total deductions</th><th class="n">${rs(s.total_deductions)}</th></tr><tr><th>Net pay</th><th class="n">${rs(s.net)}</th></tr></tbody></table></div>
     <p>Balance leaves at the end of the month: ${s.leave_left.map(b => `${b.name} ${num(b.left)}`).join(', ')}. Joining Date: ${date(s.joining_date, { day: 'numeric', month: 'short', year: 'numeric' })}.</p>
     ${edit ? html`${items.map(i => html`<div class="row"><span class="grow">${i.label}: ${rs(i.amount)}</span><button class="btn" data-do="removeItem" data-id="${i.id}" data-key="${s.employee_id + s.month}">Remove</button></div>`)}
@@ -551,7 +564,7 @@ const actions = {
     await api.rpc('finalise_payroll', { p_month: payMonth + '-01' }); toast('Payroll finalised'); await render();
   },
   async reopen() {
-    if (!confirm(`Reopen ${monthName(payMonth)}? Employees will not see these slips until you finalise again. The figures will be worked out afresh.`)) return;
+    if (!confirm(`Reopen ${monthName(payMonth)}? Employees will not see these slips until they are finalised again. After the 7th you must do that yourself. The figures will be worked out afresh.`)) return;
     await api.rpc('reopen_payroll', { p_month: payMonth + '-01' }); toast('Month reopened'); await render();
   },
   async bankExcel() {
