@@ -1,5 +1,5 @@
 // Keeps only the app's own files, so it opens on a weak signal. Staff data is never stored here.
-const CACHE = 'hrms-9';
+const CACHE = 'hrms-10';
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', e => e.waitUntil((async () => {
   for (const k of await caches.keys()) if (k.startsWith('hrms-') && k !== CACHE) await caches.delete(k);
@@ -11,7 +11,7 @@ self.addEventListener('fetch', e => {
   e.respondWith((async () => {
     const cache = await caches.open(CACHE);
     try {
-      const res = await fetch(e.request);
+      const res = await fetch(e.request, { cache: 'no-cache' }); // always ask for the latest, so an update never mixes old and new files
       if (res.ok) cache.put(e.request, res.clone());
       return res;
     } catch (err) {
