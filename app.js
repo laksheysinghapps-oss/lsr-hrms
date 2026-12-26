@@ -23,7 +23,7 @@ function wait(promise) {
   return promise;
 }
 // Every request to the server goes through wait(), so no page or button has to remember to.
-const READS = ['uid', 'list', 'fileUrl', 'fileUrls', 'employee_wall', 'outside_report', 'rpcAll', 'open_app', 'leave_balance', 'my_missed_days', 'my_payslips', 'payroll', 'month_plan', 'salary_history', 'get_pay_details', 'report_key_info'];
+const READS = ['uid', 'list', 'fileUrl', 'fileUrls', 'employee_wall', 'outside_report', 'rpcAll', 'open_app', 'leave_balance', 'my_missed_days', 'my_payslips', 'my_salary', 'payroll', 'month_plan', 'salary_history', 'get_pay_details', 'report_key_info'];
 const api = server && Object.fromEntries(Object.entries(server).map(([k, f]) => [k, (...a) => {
   const p = Promise.resolve(f(...a));
   if (!READS.includes(k === 'rpc' ? a[0] : k)) { forget(); p.then(forget, forget); } // something was saved, so pages kept ready are out of date
@@ -125,7 +125,7 @@ const pages = {
         <div><b>${n(['L', 'HL', 'HA'])}</b><span>On leave</span></div><div><b>${n([''])}</b><span>Not in yet</span></div></div>
         ${waiting ? html`<a class="btn" href="#team" data-do="approvals">${waiting} request${waiting > 1 ? 's' : ''} waiting for you</a>` : ''}</section>` : ''}
       <section class="stack"><h2>Leave balance</h2>${balanceTiles(balance)}</section>
-      <a class="btn" href="#slips">My salary slips</a>
+      <a class="btn" href="#slips">My salary and slips</a>
       ${installed() ? '' : html`<section class="card row"><p class="grow">Add this app to your home screen to open it in one tap.</p><button class="btn" data-do="install">Show me how</button></section>`}`;
   },
 
@@ -212,8 +212,15 @@ const pages = {
   },
 
   async slips() {
-    const mine = await api.rpc('my_payslips', {}); mine.forEach(r => slips.set(r.employee_id + r.month, r));
-    return html`<h1>My salary slips</h1>${mine.length ? html`<ul class="list">${mine.map(r => html`<li class="row"><div class="grow"><b>${monthName(r.month)}</b>
+    const [mine, [pay]] = await Promise.all([api.rpc('my_payslips', {}), api.rpc('my_salary', {})]); mine.forEach(r => slips.set(r.employee_id + r.month, r));
+    const parts = pay ? [['Basic Salary', pay.basic], ['House Rent Allowance (HRA)', pay.hra], ['Conveyance', pay.conveyance], ['Other Allowance', pay.other]].filter(p => num(p[1])) : [], total = parts.reduce((t, p) => t + num(p[1]), 0);
+    const cuts = pay ? [pay.pf && 'PF', pay.esi && 'ESI', num(pay.tds) && `TDS of ${rs(pay.tds)}`].filter(Boolean).join(', ') : '';
+    return html`<h1>My salary</h1><section class="card stack pay"><h2>Salary structure</h2>${pay ? html`<table><thead><tr><th>Part</th><th class="n">Every month</th></tr></thead><tbody>
+      ${parts.map(p => html`<tr><td>${p[0]}</td><td class="n">${rs(p[1])}</td></tr>`)}
+      <tr><th>Total</th><th class="n">${rs(total)}</th></tr></tbody></table>
+      <p class="small muted">${rs(total * 12)} a year. In force from ${date(pay.effective_from, { day: 'numeric', month: 'long', year: 'numeric' })}. This is before any cut for unpaid days${cuts ? `, and before ${cuts}` : ''}. Only you, HR and admins can see it here.</p>`
+      : html`<p class="muted">Your salary has not been entered yet. Please ask HR.</p>`}</section>
+      <h2>Salary slips</h2>${mine.length ? html`<ul class="list">${mine.map(r => html`<li class="row"><div class="grow"><b>${monthName(r.month)}</b>
       <p class="small muted">${num(r.paid_days)} of ${r.days} days paid</p></div><b>${rs(r.net)}</b><button class="btn" data-do="slip" data-key="${r.employee_id + r.month}">Open</button></li>`)}</ul>`
       : html`<p class="muted">Your slip appears here on the 7th of the next month.</p>`}`;
   },
@@ -540,7 +547,7 @@ function slipDialog(s) {
     <p>${num(s.paid_days)} of ${s.days} days paid${num(s.unpaid_days) ? `, ${num(s.unpaid_days)} unpaid` : ''}. Full monthly salary ${rs(s.monthly)}.</p>
     ${s.cut_days.length ? html`<p>Days cut: ${[...new Set(s.cut_days.map(c => c.why))].map(w => `${w}: ${dayList(s.cut_days.filter(c => c.why === w))}`).join('. ')}.</p>` : ''}
     <div class="scroll"><table><tbody>${rows(e)}<tr><th>Total earnings</th><th class="n">${rs(num(s.net) + num(s.total_deductions))}</th></tr>${rows(c)}<tr><th>Total deductions</th><th class="n">${rs(s.total_deductions)}</th></tr><tr><th>Net pay</th><th class="n">${rs(s.net)}</th></tr></tbody></table></div>
-    <p>Balance leaves at the end of the month: ${s.leave_left.map(b => `${b.name} ${num(b.left)}`).join(', ')}. Joining Date: ${date(s.joining_date, { day: 'numeric', month: 'short', year: 'numeric' })}.</p>
+    <p>Joining Date: ${date(s.joining_date, { day: 'numeric', month: 'short', year: 'numeric' })}.</p>
     ${edit ? html`${items.map(i => html`<div class="row"><span class="grow">${i.label}: ${rs(i.amount)}</span><button class="btn" data-do="removeItem" data-id="${i.id}" data-key="${s.employee_id + s.month}">Remove</button></div>`)}
       <form class="stack" data-form="payItem" data-emp="${s.employee_id}" data-month="${s.month}"><h2>Add to this month only</h2><div class="fields"><label>Type<select name="sign"><option value="1">Addition (incentive, bonus)</option><option value="-1">Deduction (advance, loan)</option></select></label>
         <label>Name on the slip<input name="label" maxlength="40" required></label><label>Amount (₹)<input type="number" min="1" step="1" name="amount" required></label></div><button class="btn">Add</button></form>` : ''}
@@ -747,7 +754,7 @@ const actions = {
   async account() {
     const photo = me.photo_path && await api.fileUrl('photos', me.photo_path).catch(() => null);
     open(html`<div class="stack"><div class="row">${photo ? html`<img class="photo" src="${photo}" alt="Your photo">` : ''}<div class="grow"><h1>${me.name}</h1><p class="muted">${me.email}<br>${me.emp_code}. ${me.designation ?? ''}</p></div></div>
-    ${me.office_account ? '' : html`<section class="stack"><h2>My journey</h2>${journeyView(me)}</section>`}
+    ${me.office_account ? '' : html`<section class="stack"><h2>My journey</h2>${journeyView(me)}</section><a class="btn" href="#slips" data-do="close">My salary and slips</a>`}
     <label class="btn">${photo ? 'Change my photo' : 'Add my photo'} (up to 1 MB)<input type="file" accept="image/*" hidden data-change="photo" data-own data-id="${me.id}"></label>${me.office_account ? '' : html`<p class="small muted">Everyone in the company can see your photo, designation, department, phone number, email and journey on the Wall.</p>`}
     <button class="btn" data-do="install">Add to home screen</button><button class="btn" data-do="newPassword">Change password</button><button class="btn danger" data-do="logout">Sign out</button>${closeBtn}</div>`);
   },

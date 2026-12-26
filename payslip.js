@@ -31,11 +31,6 @@ export function payslipPdf(s, company, monthName) {
     text(M, y - 8, 'Total deductions', 10, true), right(R, y - 8, s.total_deductions, 10, true), line(y - 20),
     text(L, y - 46, `Net pay: Rs. ${money(s.net)}`, 14, true), text(L, y - 63, `Rupees ${words(Math.round(n(s.net))) || 'Zero'} Only`, 9.5, false, true));
   y -= 84;
-  if (s.leave_left?.length) {
-    out.push(line(y), text(L, y - 19, 'Balance leaves at the end of the month (days)', 10.5, true));
-    s.leave_left.forEach((b, i) => out.push(text(L, y - 40 - i * 17, b.name, 9.5), right(M - 24, y - 40 - i * 17, b.left, 9.5)));
-    y -= 40 + s.leave_left.length * 17;
-  }
   out.push(text(L, y - 20, 'This slip was made by computer and does not need a signature.', 8.5, false, true));
   return pdf([out]);
 }
