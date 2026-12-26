@@ -1,6 +1,6 @@
 // Keeps the app's own files on the phone, so it opens at once, even on a weak signal. Staff data is never stored here.
 // Change this number with every release: a new version is downloaded whole, then used from the next time the app opens.
-const CACHE = 'hrms-12';
+const CACHE = 'hrms-13';
 const FILES = ['./', './styles.css', './app.js', './api.js', './config.js', './payslip.js', './pdf.js', './letters.js', './themes.js',
   './vendor/supabase.js', './app.webmanifest', './icon-192.png'];
 self.addEventListener('install', e => e.waitUntil((async () => {

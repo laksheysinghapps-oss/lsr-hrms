@@ -783,7 +783,7 @@ function show(page, nav, body) {
   if (fest) { root.dataset.theme = fest.key; celebrate(fest.key); } else delete root.dataset.theme;
   $('meta[name=theme-color]').content = getComputedStyle(root).getPropertyValue('--head').trim();
   app.innerHTML = html`<header><img src="./icon-192.png" alt=""><b>LSR HRMS</b><button data-do="account">Profile</button></header>
-    ${fest ? html`<div class="fest"><div>${new Safe(fest.left)}</div><p><b>${fest.greeting}</b><span>${date(fest.day, { weekday: 'long', day: 'numeric', month: 'long' })}</span></p><div>${new Safe(fest.right)}</div></div>` : ''}
+    ${fest ? html`<div class="fest"><div>${new Safe(fest.left)}</div><p><b>${fest.greeting}</b>${fest.day === today() ? html`<span>${date(fest.day, { weekday: 'long', day: 'numeric', month: 'long' })}</span>` : ''}</p><div>${new Safe(fest.right)}</div></div>` : ''}
     ${mode === 'demo' ? html`<p class="demo">Demo with invented data. It resets when the demo restarts.</p>` : ''}
     <nav aria-label="Main">${nav.map(([k, t]) => html`<a href="#${k}" ${k === here ? new Safe('aria-current="page"') : ''}>${t}</a>`)}</nav><main>${body}</main>`;
 }
