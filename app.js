@@ -478,7 +478,7 @@ async function letterForm(id, kind) {
     ${full ? html`${box('salary', 'Total salary a month (₹)', salary ? num(salary.basic) + num(salary.hra) + num(salary.conveyance) + num(salary.other) : '', 'type="number" min="1" step="1" required')}${box('work_place', 'Place of work', s.work_place)}${box('reports_to', 'Reports to', p.manager_id ? nameOf(p.manager_id) : '', '')}
       ${box('probation_months', 'Probation (months, 0 for none)', s.probation_months, 'type="number" min="0" max="24" required')}${box('notice_days', 'Notice period (days, 0 to leave out)', s.notice_days, 'type="number" min="0" max="180" required')}`
       : html`${box('exit_date', 'Last working day', p.exit_date, 'type="date" required')}<label>Write about them as<select name="address" required><option value="">Choose</option>${Object.entries(ADDRESS).map(([k, a]) => html`<option value="${k}">${a.label}</option>`)}</select></label>`}
-    ${kind === 'offer' ? box('accept_by', 'Accept by', '', 'type="date" required') : ''}${box('signatory_name', full ? 'Signed by' : 'Signed by (optional)', s.signatory_name, full ? 'required' : '')}${box('signatory_title', 'Their title', s.signatory_title ?? (full ? '' : 'HR Manager'))}
+    ${kind === 'offer' ? box('accept_by', 'Accept by', '', 'type="date" required') : ''}${full ? box('signatory_name', 'Signed by', s.signatory_name) : ''}${box('signatory_title', full ? 'Their title' : 'Signed as (title only)', s.signatory_title ?? (full ? '' : 'HR Manager'))}
     ${full ? '' : html`${box('contact_phone', 'Contact phone (optional)', '', 'type="tel" maxlength="20"')}${box('contact_email', 'Contact email (optional)', '', 'type="email"')}`}</div>
     <div class="row">${closeBtn}<button class="btn main">Write the letter</button></div></form>`);
 }

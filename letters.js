@@ -34,7 +34,7 @@ For **${c.company}**
 
 
 
-${f.signatory_name ? `**${f.signatory_name}**\n` : ''}**${f.signatory_title}**
+**${f.signatory_title}**
 **${office}**${contact ? `\n**Contact:** ${contact}` : ''}`;
   }
 
