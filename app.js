@@ -634,6 +634,7 @@ const actions = {
   async account() {
     const photo = me.photo_path && await api.fileUrl('photos', me.photo_path).catch(() => null);
     open(html`<div class="stack"><div class="row">${photo ? html`<img class="photo" src="${photo}" alt="Your photo">` : ''}<div class="grow"><h1>${me.name}</h1><p class="muted">${me.email}<br>${me.emp_code}. ${me.designation ?? ''}</p></div></div>
+    <section class="stack"><h2>My journey</h2>${journeyView(me)}</section>
     <label class="btn">${photo ? 'Change my photo' : 'Add my photo'} (up to 1 MB)<input type="file" accept="image/*" hidden data-change="photo" data-own data-id="${me.id}"></label>
     <button class="btn" data-do="install">Add to home screen</button><button class="btn" data-do="newPassword">Change password</button><button class="btn danger" data-do="logout">Sign out</button>${closeBtn}</div>`);
   },
