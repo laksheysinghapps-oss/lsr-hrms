@@ -129,7 +129,7 @@ const pages = {
         ${mine?.out_at && !started ? html`<p>Test done: clock in and clock out both work.</p><button class="btn gold big" data-do="punch" data-kind="in">Test again</button>`
           : mine?.out_at ? html`<p>Done for today. You worked ${num(mine.hours).toFixed(1)} hours.</p>`
           : html`<button class="btn gold big" data-do="punch" data-kind="${mine?.in_at ? 'out' : 'in'}">${mine?.in_at ? 'Clock out' : 'Clock in'}</button>
-          <p class="muted small">Takes a selfie and your location at this moment only.${settings.office_lat == null ? '' : canWorkOutside(me) ? ` Farther than ${settings.office_radius} m from the office, your manager must approve it.` : ` Works within ${settings.office_radius} m of the office.`}</p>`}
+          <p class="muted small">Takes ${settings.office_lat == null ? 'a selfie and ' : ''}your location at this moment only.${settings.office_lat == null ? '' : canWorkOutside(me) ? ` Farther than ${settings.office_radius} m from the office, it needs a selfie and your manager's approval.` : ` Works within ${settings.office_radius} m of the office.`}</p>`}
         ${mine ? outsideLines(mine) : ''}
       </section>`}
       ${missedNote(missed)}
@@ -419,36 +419,39 @@ const locate = () => new Promise((ok, no) => {
   }, finish, { enableHighAccuracy: true, timeout: 20000, maximumAge: 0 });
 });
 
+let punchAt; // the location found for the clock-in on screen
 async function punchDialog(kind) {
   if (!me.consent_at) {
     return open(html`<div class="stack"><h1>Before your first punch</h1>
-      <p>Each time you clock in or out, this app records the time, one selfie and your location at that moment. It does not track you in between.${settings.office_lat == null ? '' : ` Clocking in and out works within ${settings.office_radius} m of the office.${canWorkOutside(me) ? ' Farther away, you must write a remark and your manager approves it.' : ''}`}</p>
+      <p>Each time you clock in or out, this app records the time and your location at that moment. ${settings.office_lat == null ? 'It also takes one selfie.' : 'At the office no selfie is taken.'} It does not track you in between.${settings.office_lat == null ? '' : ` Clocking in and out works within ${settings.office_radius} m of the office.${canWorkOutside(me) ? ' Farther away, you must take a selfie and write a remark, and your manager approves it.' : ''}`}</p>
       <p>Your manager and HR can see these. Selfies are deleted after ${settings.selfie_days} days. The attendance times are kept as work records.</p>
       <div class="row">${closeBtn}<button class="btn main" data-do="accept" data-kind="${kind}">I understand and agree</button></div></div>`);
   }
-  open(html`<div class="stack"><h1>${kind === 'in' ? 'Clock in' : 'Clock out'}</h1><video autoplay playsinline muted></video><p id="gps" class="small muted">Finding your location…</p>
-    <div class="row">${closeBtn}<button class="btn gold grow" id="snap" data-do="snap" data-kind="${kind}" disabled>Take selfie and ${kind === 'in' ? 'clock in' : 'clock out'}</button></div></div>`);
-  const video = dialog.querySelector('video');
+  const verb = kind === 'in' ? 'clock in' : 'clock out';
+  open(html`<div class="stack"><h1>${kind === 'in' ? 'Clock in' : 'Clock out'}</h1><p id="gps" class="small muted" aria-live="polite">Finding your location…</p>
+    <div class="row">${closeBtn}<button class="btn gold grow" id="snap" data-do="snap" data-kind="${kind}" disabled>${kind === 'in' ? 'Clock in' : 'Clock out'}</button></div></div>`);
+  const gps = $('#gps'), button = $('#snap');
   try {
-    if (!navigator.mediaDevices?.getUserMedia) throw new Error('This browser cannot open the camera. Use Chrome on Android or Safari on iPhone.');
-    const [s, pos] = await Promise.all([
-      navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: { ideal: 640 } }, audio: false }).then(s => {
-        if (!video.isConnected || !dialog.open) { s.getTracks().forEach(t => t.stop()); return s; }
-        stream = s; video.srcObject = s; return s;
-      }, e => { throw new Error(e.name === 'NotAllowedError' ? 'Camera is blocked. Allow camera for this app in your phone settings, then try again.' : 'Could not open the camera. Close other apps using it and try again.'); }),
-      locate()]);
-    if (!video.isConnected) return;
+    const pos = await locate();
+    if (!gps.isConnected || !dialog.open) return;
     const outside = away(pos) > settings.office_radius;
     if (outside && !canWorkOutside(me)) throw new Error(`You are about ${metres(away(pos))} from the office. Clock in and out within ${settings.office_radius} m of it.${pos.accuracy > settings.office_radius ? ` Your location is only accurate to ${metres(pos.accuracy)}, so turn on GPS and precise location, move near a window and try again.` : ''}`);
-    video.pos = pos;
-    $('#gps').textContent = outside ? `You are about ${metres(away(pos))} from the office, so your manager must approve this.` : `Location found, accurate to ${Math.round(pos.accuracy)} m.`;
-    if (outside) {
-      $('#gps').insertAdjacentHTML('afterend', html`<label>Remark: why are you ${kind === 'in' ? 'clocking in' : 'clocking out'} outside the office?<textarea id="remark" rows="2" maxlength="300" placeholder="For example: site visit with a client, project name"></textarea></label>`);
-      $('#snap').textContent = 'Take selfie and send for approval';
+    punchAt = pos;
+    if (outside || settings.office_lat == null) { // at the office no selfie is taken; the server has the same rule
+      gps.textContent = 'Opening the camera…';
+      if (!navigator.mediaDevices?.getUserMedia) throw new Error('This browser cannot open the camera. Use Chrome on Android or Safari on iPhone.');
+      const s = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: { ideal: 640 } }, audio: false })
+        .catch(e => { throw new Error(e.name === 'NotAllowedError' ? 'Camera is blocked. Allow camera for this app in your phone settings, then try again.' : 'Could not open the camera. Close other apps using it and try again.'); });
+      if (!gps.isConnected || !dialog.open) { s.getTracks().forEach(t => t.stop()); return; }
+      gps.insertAdjacentHTML('beforebegin', '<video autoplay playsinline muted></video>');
+      stream = s; dialog.querySelector('video').srcObject = s;
+      button.textContent = `Take selfie and ${outside ? 'send for approval' : verb}`;
     }
-    $('#snap').disabled = false;
+    gps.textContent = outside ? `You are about ${metres(away(pos))} from the office, so your manager must approve this.` : settings.office_lat == null ? `Location found, accurate to ${Math.round(pos.accuracy)} m.` : 'You are at the office.';
+    if (outside) gps.insertAdjacentHTML('afterend', html`<label>Remark: why are you ${kind === 'in' ? 'clocking in' : 'clocking out'} outside the office?<textarea id="remark" rows="2" maxlength="300" placeholder="For example: site visit with a client, project name"></textarea></label>`);
+    button.disabled = false;
   } catch (e) {
-    if (video.isConnected) { stopCamera(); $('#gps').className = 'bad'; $('#gps').textContent = e.message; const again = $('#snap'); again.dataset.do = 'punch'; again.textContent = 'Try again'; again.disabled = false; }
+    if (gps.isConnected) { stopCamera(); gps.className = 'bad'; gps.textContent = e.message; button.dataset.do = 'punch'; button.textContent = 'Try again'; button.disabled = false; }
   }
 }
 
@@ -652,13 +655,12 @@ const actions = {
   punch: b => punchDialog(b.kind),
   async accept(b) { await api.rpc('accept_notice', {}); await refreshPeople(); await punchDialog(b.kind); },
   async snap(b) {
-    const v = dialog.querySelector('video');
-    if (!v.videoWidth) throw new Error('The camera is still starting. Try again in a second.');
+    const v = dialog.querySelector('video'); // only there when a selfie is needed
+    if (v && !v.videoWidth) throw new Error('The camera is still starting. Try again in a second.');
     const remark = $('#remark'), note = remark?.value.trim() ?? null;
     if (remark && note.length < 3) { remark.focus(); throw new Error('Please write a remark for your manager'); }
-    const blob = await jpeg(v, v.videoWidth, v.videoHeight, 480, .6), { latitude, longitude, accuracy } = v.pos;
-    const path = `${me.id}/${today().slice(0, 7)}/${crypto.randomUUID()}.jpg`;
-    await api.upload('selfies', path, blob);
+    const { latitude, longitude, accuracy } = punchAt, path = v ? `${me.id}/${today().slice(0, 7)}/${crypto.randomUUID()}.jpg` : null;
+    if (v) await api.upload('selfies', path, await jpeg(v, v.videoWidth, v.videoHeight, 480, .6));
     await api.rpc('punch', { p_lat: latitude, p_lng: longitude, p_accuracy: accuracy, p_selfie: path, p_note: note });
     dialog.close(); toast((b.kind === 'in' ? 'Clocked in' : 'Clocked out') + (remark ? '. Sent to your manager for approval' : '')); await render();
   },
@@ -666,7 +668,7 @@ const actions = {
     const r = seen.get(b.key);
     const pic = p => p ? api.fileUrl('selfies', p).catch(() => null) : null;
     const [i, o] = await Promise.all([pic(r.in_selfie), pic(r.out_selfie)]);
-    const side = (t, at, img, loc) => html`<div class="stack grow"><h2>${t}: ${time(at)}</h2>${img ? html`<img class="photo" src="${img}" alt="${t} selfie">` : html`<p class="small muted">No selfie</p>`}<p class="small">${loc}</p></div>`;
+    const side = (t, at, img, loc) => html`<div class="stack grow"><h2>${t}: ${time(at)}</h2>${img ? html`<img class="photo" src="${img}" alt="${t} selfie">` : html`<p class="small muted">No selfie. It is not needed at the office.</p>`}<p class="small">${loc}</p></div>`;
     open(html`<div class="stack"><div><h1>${r.name}</h1><p class="muted">${date(r.day)}</p></div>${tag(r)}
       ${r.in_at ? html`<div class="row">${side('In', r.in_at, i, place(r.in_lat, r.in_lng, r.in_accuracy))}${r.out_at ? side('Out', r.out_at, o, place(r.out_lat, r.out_lng, r.out_accuracy)) : ''}</div>` : ''}
       ${outsideLines(r)}${r.note ? html`<p class="small">HR note: ${r.note}</p>` : ''}
