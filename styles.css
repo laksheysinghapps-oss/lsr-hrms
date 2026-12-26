@@ -109,6 +109,10 @@ code { background: #eeece7; padding: .2rem .4rem; border-radius: 5px; user-selec
 .journey .next { color: var(--muted); } .journey .next::before { border: 2px dashed #a9a59c; width: 14px; height: 14px; }
 .journey b, .journey span { display: block; } .journey span { font-size: .88rem; color: var(--muted); }
 
+/* Attendance: green when clocked in on time, amber when late */
+ul.list > li.ontime { background: #e8f4ec; box-shadow: inset 4px 0 var(--good); } .ontime .in { color: var(--good); font-weight: 650; }
+ul.list > li.late { background: #fdf3df; box-shadow: inset 4px 0 #d08a00; } .late .in { color: var(--warn); font-weight: 650; }
+
 /* Employee wall */
 .wall { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(145px, 1fr)); gap: .8rem; }
 .wall button { width: 100%; height: 100%; display: flex; flex-direction: column; align-items: center; gap: .25rem; padding: 1rem .6rem; background: var(--card); color: inherit; font: inherit; border: 1px solid var(--line); border-radius: 12px; cursor: pointer; overflow-wrap: anywhere; }

@@ -57,7 +57,7 @@ const STATUS = {
   P: ['Present', 'good'], HD: ['Half day', 'warn'], A: ['Absent', 'bad'], MP: ['No clock-out', 'warn'], IN: ['Working', 'good'], L: ['Leave', ''],
   HL: ['Half-day leave', ''], HA: ['Half leave, half absent', 'bad'], H: ['Holiday', 'muted'], WO: ['W/O', 'muted'], '': ['Not in yet', 'muted'],
 };
-const tag = r => html`<span class="tag ${STATUS[r.status][1]}">${STATUS[r.status][0]}${r.leave_code ? ` (${r.leave_code})` : ''}</span>${r.late ? html` <span class="tag warn">Late</span>` : ''}`;
+const tag = r => html`<span class="tag ${r.late ? '' : STATUS[r.status][1]}">${STATUS[r.status][0]}${r.leave_code ? ` (${r.leave_code})` : ''}</span>${r.late ? html` <span class="tag warn">Late</span>` : ''}`;
 // Clock-ins made before attendance starts are only tests, so they are never called absent or late.
 const markTests = rows => rows.map(r => r.in_at && r.day < settings.attendance_from ? { ...r, status: 'T', late: false } : r);
 const report = async (from, to) => markTests(await api.rpcAll('attendance_report', { p_from: from, p_to: to }));
@@ -102,15 +102,15 @@ const pages = {
     const waiting = requests.filter(r => r.status === 'pending' && r.employee_id !== me.id).length;
     const n = s => team.filter(r => s.includes(r.status)).length, started = d >= settings.attendance_from;
     return html`<div><h1>Hello, ${me.name}</h1><p class="muted">${date(d, { weekday: 'long', day: 'numeric', month: 'long' })}</p></div>
-      <section class="card punch stack">
+      ${me.no_attendance ? '' : html`<section class="card punch stack">
         ${started ? '' : html`<p><b>Test now, it does not count.</b> Attendance starts on ${date(settings.attendance_from, { weekday: 'long', day: 'numeric', month: 'long' })}. Until then, clock-ins are erased every night and do not change salary.</p>`}
         <div class="row"><div class="grow"><p class="muted small">Clock in</p><time>${time(mine?.in_at)}</time></div>
           <div class="grow"><p class="muted small">Clock out</p><time>${time(mine?.out_at)}</time></div></div>
         ${mine?.out_at && !started ? html`<p>Test done: clock in and clock out both work.</p><button class="btn gold big" data-do="punch" data-kind="in">Test again</button>`
           : mine?.out_at ? html`<p>Done for today. You worked ${num(mine.hours).toFixed(1)} hours.</p>`
           : html`<button class="btn gold big" data-do="punch" data-kind="${mine?.in_at ? 'out' : 'in'}">${mine?.in_at ? 'Clock out' : 'Clock in'}</button>
-          <p class="muted small">Takes a selfie and your location at this moment only.</p>`}
-      </section>
+          <p class="muted small">Takes a selfie and your location at this moment only.${settings.office_lat == null ? '' : ` Works within ${settings.office_radius} m of the office.`}</p>`}
+      </section>`}
       ${missedNote(missed)}
       ${leads() ? html`<section class="stack"><h2>Team today</h2><div class="stats">
         <div><b>${team.filter(r => r.in_at).length}</b><span>Came in</span></div><div><b>${team.filter(r => r.late).length}</b><span>Late</span></div>
@@ -257,6 +257,11 @@ const pages = {
         <label>Delete selfies after (days)<input type="number" min="30" name="selfie_days" value="${s.selfie_days}" required></label></div>
         <p class="small muted">Working less than the half-day hours counts as absent. Changes also apply to past months, so download old reports first.</p>
         <button class="btn main">Save hours</button></form>
+      <form class="card stack" data-form="officePlace"><h2>Clock-in location</h2><div class="fields">
+        <label>Latitude<input name="office_lat" inputmode="decimal" value="${s.office_lat}"></label><label>Longitude<input name="office_lng" inputmode="decimal" value="${s.office_lng}"></label>
+        <label>Allowed distance (metres)<input type="number" name="office_radius" min="20" max="5000" value="${s.office_radius}" required></label></div>
+        <p class="small muted">Employees can clock in and out only this close to the office. Leave latitude and longitude empty to allow it anywhere.</p>
+        <button class="btn main">Save location</button></form>
       <form class="card stack" data-form="paySettings"><h2>Salary slips and letters</h2><div class="fields">
         <label>Company address<input name="company_address" maxlength="100" value="${s.company_address}"></label>
         <label>Who signs letters<input name="signatory_name" maxlength="80" value="${s.signatory_name}"></label><label>Their title<input name="signatory_title" maxlength="80" value="${s.signatory_title}"></label>
@@ -304,7 +309,8 @@ const offText = p => `every ${DAYS[p.week_off ?? settings.week_off]}${p.extra_of
 const seen = new Map(); // rows shown on screen, so the details dialog need not fetch again
 function dayRow(r, title) {
   const key = r.employee_id + r.day; seen.set(key, r);
-  return html`<li class="row"><div class="grow"><b>${title}</b><p class="small muted">${r.in_at ? `${time(r.in_at)} to ${time(r.out_at)}${r.hours ? `, ${num(r.hours).toFixed(1)} h` : ''}` : ''}${r.edited ? ' Corrected by HR' : ''}</p></div>${tag(r)}
+  const came = !r.in_at || r.status === 'T' ? '' : r.late ? 'late' : 'ontime';
+  return html`<li class="row ${came}"><div class="grow"><b>${title}</b><p class="small muted">${r.in_at ? html`<span class="in">${time(r.in_at)}</span>${` to ${time(r.out_at)}${r.hours ? `, ${num(r.hours).toFixed(1)} h` : ''}`}` : ''}${r.edited ? ' Corrected by HR' : ''}</p></div>${tag(r)}
     ${r.in_at || isHr() ? html`<button class="btn" data-do="day" data-key="${key}">Details</button>` : ''}</li>`;
 }
 const place = (la, ln, acc) => la == null ? 'No location' : html`<a href="https://maps.google.com/?q=${la},${ln}" target="_blank" rel="noreferrer">Open map</a> (within ${Math.round(acc ?? 0)} m)`;
@@ -346,14 +352,34 @@ let plan = new Map(); // the month shown on the Off days page
 let stream;
 function stopCamera() { stream?.getTracks().forEach(t => t.stop()); stream = null; }
 dialog.addEventListener('close', stopCamera);
-const locate = () => new Promise((ok, no) => navigator.geolocation.getCurrentPosition(p => ok(p.coords), e => no(new Error(
-  e.code === 1 ? 'Location is blocked. Allow location for this app in your phone settings, then try again.' : 'Could not find your location. Turn on GPS, move near a window and try again.')),
-  { enableHighAccuracy: true, timeout: 20000, maximumAge: 0 }));
+// Metres from the office, or null when HR has not set a location and clock-in works anywhere. The server checks this again.
+function away({ latitude, longitude }) {
+  if (settings.office_lat == null) return null;
+  const r = Math.PI / 180, h = Math.sin((latitude - settings.office_lat) * r / 2) ** 2
+    + Math.cos(settings.office_lat * r) * Math.cos(latitude * r) * Math.sin((longitude - settings.office_lng) * r / 2) ** 2;
+  return 2 * 6371000 * Math.asin(Math.min(1, Math.sqrt(h)));
+}
+const metres = m => m < 1000 ? `${Math.round(m)} m` : `${(m / 1000).toFixed(1)} km`;
+// The first reading is often rough, so keep listening for up to 20 seconds until one is near the office or precise.
+const locate = () => new Promise((ok, no) => {
+  let best;
+  const finish = e => {
+    clearTimeout(timer); navigator.geolocation.clearWatch(id);
+    if (best && e?.code !== 1) return ok(best);
+    no(new Error(e?.code === 1 ? 'Location is blocked. Allow location for this app in your phone settings, then try again.' : 'Could not find your location. Turn on GPS, move near a window and try again.'));
+  };
+  const timer = setTimeout(finish, 20000);
+  const id = navigator.geolocation.watchPosition(({ coords }) => {
+    const near = away(coords) <= settings.office_radius; // also true when there is no office location
+    if (near || !best || coords.accuracy < best.accuracy) best = coords;
+    if (near || best.accuracy <= 25) finish();
+  }, finish, { enableHighAccuracy: true, timeout: 20000, maximumAge: 0 });
+});
 
 async function punchDialog(kind) {
   if (!me.consent_at) {
     return open(html`<div class="stack"><h1>Before your first punch</h1>
-      <p>Each time you clock in or out, this app records the time, one selfie and your location at that moment. It does not track you in between.</p>
+      <p>Each time you clock in or out, this app records the time, one selfie and your location at that moment. It does not track you in between.${settings.office_lat == null ? '' : ` Clocking in and out works only within ${settings.office_radius} m of the office.`}</p>
       <p>Your manager and HR can see these. Selfies are deleted after ${settings.selfie_days} days. The attendance times are kept as work records.</p>
       <div class="row">${closeBtn}<button class="btn main" data-do="accept" data-kind="${kind}">I understand and agree</button></div></div>`);
   }
@@ -369,11 +395,12 @@ async function punchDialog(kind) {
       }, e => { throw new Error(e.name === 'NotAllowedError' ? 'Camera is blocked. Allow camera for this app in your phone settings, then try again.' : 'Could not open the camera. Close other apps using it and try again.'); }),
       locate()]);
     if (!video.isConnected) return;
+    if (away(pos) > settings.office_radius) throw new Error(`You are about ${metres(away(pos))} from the office. Clock in and out within ${settings.office_radius} m of it.${pos.accuracy > settings.office_radius ? ` Your location is only accurate to ${metres(pos.accuracy)}, so turn on GPS and precise location, move near a window and try again.` : ''}`);
     video.pos = pos;
     $('#gps').textContent = `Location found, accurate to ${Math.round(pos.accuracy)} m.`;
     $('#snap').disabled = false;
   } catch (e) {
-    if (video.isConnected) { stopCamera(); $('#gps').className = 'bad'; $('#gps').textContent = e.message; }
+    if (video.isConnected) { stopCamera(); $('#gps').className = 'bad'; $('#gps').textContent = e.message; const again = $('#snap'); again.dataset.do = 'punch'; again.textContent = 'Try again'; again.disabled = false; }
   }
 }
 
@@ -424,7 +451,7 @@ async function staffDialog(id) {
   const locked = me.role !== 'admin' && (p.role === 'admin' || (p.role === 'hr' && p.id !== me.id));
   open(html`<div class="stack"><div class="row">${photo ? html`<img class="photo" src="${photo}" alt="Photo of ${p.name}">` : ''}<div class="grow"><h1>${p.name}</h1>
       <p class="muted">${p.emp_code}. ${p.designation ?? ''}</p><p class="small">${p.email}<br>${p.mobile ?? ''}</p>
-      <p class="small muted">Joined ${date(p.joining_date, { day: 'numeric', month: 'short', year: 'numeric' })}. Reports to ${p.manager_id ? nameOf(p.manager_id) : 'no one'}.</p><p class="small muted">Week off: ${offText(p)}</p></div></div>
+      <p class="small muted">Joined ${date(p.joining_date, { day: 'numeric', month: 'short', year: 'numeric' })}. Reports to ${p.manager_id ? nameOf(p.manager_id) : 'no one'}.</p><p class="small muted">Week off: ${offText(p)}${p.no_attendance ? '. Does not clock in' : ''}</p></div></div>
     <div class="row"><button class="btn" data-do="editStaff" data-id="${id}">Edit details</button>${p.office_account ? '' : html`<button class="btn" data-do="salary" data-id="${id}">Salary</button>`}${editPay(id) && !p.office_account ? html`<button class="btn" data-do="letters" data-id="${id}">Letters</button>` : ''}
       ${p.active && !locked && id !== me.id ? html`<button class="btn" data-do="staffLogin" data-id="${id}">${p.user_id ? 'Reset password' : 'Create login'}</button>` : ''}
       <label class="btn">${photo ? 'Change photo' : 'Add photo'} (up to 1 MB)<input type="file" accept="image/*" hidden data-change="photo" data-id="${id}"></label></div>
@@ -455,6 +482,7 @@ function staffForm(id) {
     ${id ? html`<label>Last working day<input type="date" name="exit_date" value="${p.exit_date}"></label>` : ''}</div>
     ${id && id !== me.id ? html`<label class="check"><input type="checkbox" name="active" ${p.active ? 'checked' : ''}>Can use the app (untick when someone leaves)</label>` : ''}
     <label class="check"><input type="checkbox" name="office_account" ${p.office_account ? 'checked' : ''}>Office account, not a person (left out of the Wall, attendance, leave and payroll)</label>
+    <label class="check"><input type="checkbox" name="no_attendance" ${p.no_attendance ? 'checked' : ''}>Does not clock in (never marked absent, paid in full)</label>
     <div class="row">${closeBtn}<button class="btn main">Save</button></div></form>`);
 }
 
@@ -704,7 +732,7 @@ const forms = {
     if ((row.extra_off_day === null) !== !weeks.length) throw new Error('For an extra day off, choose both the day and which weeks');
     row.extra_off_day = row.extra_off_day === null ? null : +row.extra_off_day;
     row.extra_off_weeks = weeks.length ? weeks : null;
-    row.office_account = f.has('office_account');
+    row.office_account = f.has('office_account'); row.no_attendance = f.has('no_attendance');
     if (d.id && d.id !== me.id) {
       row.active = f.has('active');
       if (!row.active && !row.exit_date) throw new Error('Enter the last working day');
@@ -732,6 +760,12 @@ const forms = {
     const row = Object.fromEntries([...f].map(([k, v]) => [k, ['shift_start', 'attendance_from'].includes(k) ? v : +v]));
     if (row.full_day_hours <= row.half_day_hours) throw new Error('Full-day hours must be more than half-day hours');
     settings = await api.update('settings', 'id', 1, row); toast('Hours saved');
+  },
+  async officePlace(f) {
+    const [lat, lng] = ['office_lat', 'office_lng'].map(k => f.get(k).trim());
+    if (!lat !== !lng) throw new Error('Enter both latitude and longitude, or leave both empty');
+    if (lat && !(Math.abs(+lat) <= 90 && Math.abs(+lng) <= 180)) throw new Error('Enter the location as numbers, for example 28.411917 and 77.107084');
+    settings = await api.update('settings', 'id', 1, { office_lat: lat ? +lat : null, office_lng: lng ? +lng : null, office_radius: +f.get('office_radius') }); toast('Location saved');
   },
   async paySettings(f) {
     settings = await api.update('settings', 'id', 1, Object.fromEntries([...f].map(([k, v]) => [k, v.trim() === '' ? null : ['probation_months', 'notice_days'].includes(k) ? +v : v.trim()]))); toast('Saved');
@@ -828,11 +862,11 @@ function load(page) { // without the loading sign
 }
 // Loads the other pages ahead, so the first tap on each one is instant.
 async function getReady() {
-  const first = [...(me.office_account ? [] : ['attendance', 'leave']), ...(leads() ? ['team'] : []), ...(isHr() ? ['staff'] : []), ...(me.office_account ? [] : ['slips'])], then = ['wall', 'home', 'history', ...(isHr() ? ['payroll', 'settings', 'calendar'] : [])];
+  const first = [...(me.office_account || me.no_attendance ? [] : ['attendance']), ...(me.office_account ? [] : ['leave']), ...(leads() ? ['team'] : []), ...(isHr() ? ['staff'] : []), ...(me.office_account ? [] : ['slips'])], then = ['wall', 'home', 'history', ...(isHr() ? ['payroll', 'settings', 'calendar'] : [])];
   for (const group of [first, then]) await Promise.allSettled(group.filter(p => !kept.has(p)).map(load));
 }
 async function render(tapped = false) {
-  const nav = [['home', 'Home'], ...(me.office_account ? [] : [['attendance', 'Attendance'], ['leave', 'Leave']]), ['wall', 'Wall'], ...(leads() ? [['team', 'Team']] : []), ...(isHr() ? [['staff', 'Staff']] : [])];
+  const nav = [['home', 'Home'], ...(me.office_account || me.no_attendance ? [] : [['attendance', 'Attendance']]), ...(me.office_account ? [] : [['leave', 'Leave']]), ['wall', 'Wall'], ...(leads() ? [['team', 'Team']] : []), ...(isHr() ? [['staff', 'Staff']] : [])];
   let page = location.hash.slice(1) || 'home';
   if (!nav.some(n => n[0] === page) && !['slips', 'history'].includes(page) && !(['settings', 'calendar', 'payroll'].includes(page) && isHr())) page = 'home';
   const mine = ++turn, before = tapped && kept.get(page);
