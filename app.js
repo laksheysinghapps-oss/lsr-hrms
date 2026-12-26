@@ -88,6 +88,11 @@ function passwordScreen() {
 
 const pages = {
   async home() {
+    if (me.office_account) {
+      opening = null;
+      return html`<div><h1>Hello, ${me.name}</h1><p class="muted">${date(today(), { weekday: 'long', day: 'numeric', month: 'long' })}</p></div>
+        <section class="card stack"><p><b>This is an office account.</b> It has no attendance, leave or salary of its own.</p>${isHr() ? html`<div class="row"><a class="btn" href="#team">Team</a><a class="btn" href="#staff">Staff</a><a class="btn" href="#payroll">Payroll</a></div>` : ''}</section>`;
+    }
     const d = today();
     const ready = opening; opening = null; // came with the first request
     const [missed, rows, balance, requests] = ready ? [ready.missed, markTests(ready.rows), ready.balance, ready.requests] : await Promise.all([
@@ -183,7 +188,7 @@ const pages = {
     const full = d => date(d, { day: 'numeric', month: 'short', year: 'numeric' });
     const by = r => r.decided_by_name && r.status !== 'pending' ? `${{ approved: 'Approved', rejected: 'Rejected', cancelled: 'Cancelled', corrected: 'Corrected' }[r.status]} by ${r.decided_by_name}${r.decision_note ? `: ${r.decision_note}` : ''}` : '';
     return html`<div class="row"><h1 class="grow">${hr ? 'Leave history' : 'My leave history'}</h1>${rows.length ? html`<button class="btn main" data-do="historyExcel">Download Excel</button>` : ''}</div>
-      <div class="fields">${hr ? html`<label>Employee<select data-change="histWho"><option value="">Everyone</option>${people.map(p => html`<option value="${p.id}" ${p.id === histWho ? 'selected' : ''}>${p.name}${p.active ? '' : ' (left)'}</option>`)}</select></label>` : ''}
+      <div class="fields">${hr ? html`<label>Employee<select data-change="histWho"><option value="">Everyone</option>${people.filter(p => !p.office_account).map(p => html`<option value="${p.id}" ${p.id === histWho ? 'selected' : ''}>${p.name}${p.active ? '' : ' (left)'}</option>`)}</select></label>` : ''}
         <label>Year<select data-change="histYear">${[...years, 'all'].map(y => html`<option value="${y}" ${y === histYear ? 'selected' : ''}>${y === 'all' ? 'All years' : y}</option>`)}</select></label></div>
       <div class="stats">${LEAVE_NAMES.map(([c, n]) => html`<div><b>${taken[c] ?? 0}</b><span>${n} days approved</span></div>`)}</div>
       ${rows.length ? html`<ul class="list">${rows.map(r => html`<li class="row"><div class="grow"><b>${hr ? r.name : leaveName(r.code)}</b>
@@ -205,7 +210,7 @@ const pages = {
     const auto = !run?.by_hand && next(1) >= today().slice(0, 7) + '-01' && payMonth >= dayAfter(settings.attendance_from, -1).slice(0, 7), on = d => date(d, { day: 'numeric', month: 'long' });
     rows.forEach(r => slips.set(r.employee_id + r.month, r));
     const sum = k => rows.reduce((t, r) => t + num(r[k]), 0);
-    const without = people.filter(p => p.active && p.joining_date <= monthEnd(payMonth) && !rows.some(r => r.employee_id === p.id));
+    const without = people.filter(p => p.active && !p.office_account && p.joining_date <= monthEnd(payMonth) && !rows.some(r => r.employee_id === p.id));
     const notes = r => [num(r.net) < 0 && 'Deductions are more than the salary', !r.account_number && 'No bank account', num(r.held_days) && `${num(r.held_days)} day(s) paid while leave is waiting for a decision`, !final && r.no_clock_out && `${r.no_clock_out} day(s) without clock-out, counted as worked`].filter(Boolean).join('. ');
     return html`<div class="row"><h1 class="grow">Payroll</h1><label>Month<input type="month" data-change="payMonth" value="${payMonth}" max="${today().slice(0, 7)}"></label></div>
       <p>${final ? html`<span class="good">Finalised on ${date(new Date(final).toLocaleDateString('en-CA', { timeZone: tz() }), { day: 'numeric', month: 'short', year: 'numeric' })}${rows[0].finalised_by ? '' : ' automatically'}.</span> Employees can see their slips.`
@@ -228,7 +233,7 @@ const pages = {
     const word = d => d.leave_id && d.kind === 'W' ? d.leave_code : { WO: 'W/O', H: 'Holiday', W: '' }[d.kind];
     const lead = new Date(planMonth + '-01T00:00:00Z').getUTCDay(), off = days.filter(d => d.kind !== 'W').length;
     return html`<div class="row"><h1 class="grow">Off days</h1>${planWho ? html`<button class="btn main" data-do="addLeave">Add leave</button>` : ''}</div>
-      <div class="fields"><label>For<select data-change="planWho"><option value="">Everyone</option>${people.filter(p => p.active).map(p => html`<option value="${p.id}" ${p.id === planWho ? 'selected' : ''}>${p.name}</option>`)}</select></label>
+      <div class="fields"><label>For<select data-change="planWho"><option value="">Everyone</option>${people.filter(p => p.active && !p.office_account).map(p => html`<option value="${p.id}" ${p.id === planWho ? 'selected' : ''}>${p.name}</option>`)}</select></label>
         <label>Month<input type="month" data-change="planMonth" value="${planMonth}"></label></div>
       <p>${planWho ? html`Normal week off: ${offText(people.find(p => p.id === planWho))}.` : 'Changes here apply to every employee, unless someone has their own change on that day.'}</p>
       <div class="cal"><div class="cal-head" aria-hidden="true">${DAYS.map(d => html`<span>${d.slice(0, 3)}</span>`)}</div>
@@ -399,10 +404,10 @@ function wallCards(search) {
 function staffList(search) {
   const words = search.toLowerCase().split(/\s+/).filter(Boolean), sorted = people.toSorted((a, b) => b.active - a.active || a.name.localeCompare(b.name));
   const found = sorted.filter(p => { const all = [p.name, p.emp_code, p.designation, p.department].join(' ').toLowerCase(); return words.every(w => all.includes(w)); });
-  const status = p => !p.active ? html`<span class="tag muted">Inactive</span>` : !p.user_id ? html`<span class="tag warn">No login yet</span>` : '';
+  const status = p => p.office_account && p.active && p.user_id ? html`<span class="tag muted">Office account</span>` : !p.active ? html`<span class="tag muted">Inactive</span>` : !p.user_id ? html`<span class="tag warn">No login yet</span>` : '';
   const open = p => html`<button class="btn" data-do="viewStaff" data-id="${p.id}">Open</button>`;
   if (!found.length) return html`<p class="muted">No employee matches "${search.trim()}".</p>`;
-  if (words.length) return found.map(p => html`<section class="card stack"><div class="row"><div class="grow"><h2>${p.name}</h2><p class="muted">${p.designation || 'No designation yet'}</p></div>${status(p)}${open(p)}</div>${journeyView(p)}</section>`).join('');
+  if (words.length) return found.map(p => html`<section class="card stack"><div class="row"><div class="grow"><h2>${p.name}</h2><p class="muted">${p.designation || 'No designation yet'}</p></div>${status(p)}${open(p)}</div>${p.office_account ? html`<p class="small muted">Office account, not a person.</p>` : journeyView(p)}</section>`).join('');
   return html`<ul class="list">${sorted.map(p => html`<li class="row"><div class="grow"><b>${p.name}</b> <span class="muted small">${p.emp_code}</span>
         <p class="small muted">${[p.designation, p.department].filter(Boolean).join(', ')}</p></div>${status(p)}${open(p)}</li>`)}</ul>`;
 }
@@ -420,15 +425,15 @@ async function staffDialog(id) {
   open(html`<div class="stack"><div class="row">${photo ? html`<img class="photo" src="${photo}" alt="Photo of ${p.name}">` : ''}<div class="grow"><h1>${p.name}</h1>
       <p class="muted">${p.emp_code}. ${p.designation ?? ''}</p><p class="small">${p.email}<br>${p.mobile ?? ''}</p>
       <p class="small muted">Joined ${date(p.joining_date, { day: 'numeric', month: 'short', year: 'numeric' })}. Reports to ${p.manager_id ? nameOf(p.manager_id) : 'no one'}.</p><p class="small muted">Week off: ${offText(p)}</p></div></div>
-    <div class="row"><button class="btn" data-do="editStaff" data-id="${id}">Edit details</button><button class="btn" data-do="salary" data-id="${id}">Salary</button>${editPay(id) ? html`<button class="btn" data-do="letters" data-id="${id}">Letters</button>` : ''}
+    <div class="row"><button class="btn" data-do="editStaff" data-id="${id}">Edit details</button>${p.office_account ? '' : html`<button class="btn" data-do="salary" data-id="${id}">Salary</button>`}${editPay(id) && !p.office_account ? html`<button class="btn" data-do="letters" data-id="${id}">Letters</button>` : ''}
       ${p.active && !locked && id !== me.id ? html`<button class="btn" data-do="staffLogin" data-id="${id}">${p.user_id ? 'Reset password' : 'Create login'}</button>` : ''}
       <label class="btn">${photo ? 'Change photo' : 'Add photo'} (up to 1 MB)<input type="file" accept="image/*" hidden data-change="photo" data-id="${id}"></label></div>
-    <section class="stack"><h2>Journey</h2>${journeyView(p)}</section>
+    ${p.office_account ? html`<p><b>Office account.</b> It is left out of the Wall, attendance, leave and payroll.</p>` : html`<section class="stack"><h2>Journey</h2>${journeyView(p)}</section>`}
     <section class="stack"><h2>Documents and letters (HR only)</h2>${docs.filter(d => d.employee_id === id).map(d => html`<div class="row"><span class="grow">${d.kind}</span>
         <button class="btn" data-do="openDoc" data-path="${d.path}">Open</button><button class="btn danger" data-do="deleteDoc" data-id="${d.id}" data-path="${d.path}" data-emp="${id}" data-kind="${d.kind}">Delete</button></div>`)}
       <form class="fields" data-form="doc" data-id="${id}"><label>Type<select name="kind">${KINDS.map(k => html`<option>${k}</option>`)}</select></label>
         <label>File (PDF or photo, up to 5 MB)<input type="file" name="file" accept="application/pdf,image/jpeg,image/png" required></label><button class="btn">Upload</button></form></section>
-    ${id !== me.id || me.role === 'admin' ? html`<form class="stack" data-form="leaveBalance" data-id="${id}"><h2>Leave balance</h2><div class="fields"><label>Balance on<input type="date" name="day" max="${today()}" value="${asOn}" data-change="leaveDay" data-id="${id}" required></label>${balance.filter(b => b.has_balance).map(b =>
+    ${!p.office_account && (id !== me.id || me.role === 'admin') ? html`<form class="stack" data-form="leaveBalance" data-id="${id}"><h2>Leave balance</h2><div class="fields"><label>Balance on<input type="date" name="day" max="${today()}" value="${asOn}" data-change="leaveDay" data-id="${id}" required></label>${balance.filter(b => b.has_balance).map(b =>
       html`<label>${b.name} left (days)<input type="number" step="0.5" min="0" name="${b.code}" value="${num(b.allowed) - num(b.used)}" data-was="${num(b.allowed) - num(b.used)}" required></label>`)}
       <label>Reason for the correction<input name="note" maxlength="200" required></label></div><p class="small muted">This is worked out from leave earned and approved leave. Change it only to correct it, for example for leave taken before this app.</p><button class="btn">Correct balance</button></form>` : ''}
     ${closeBtn}</div>`);
@@ -449,6 +454,7 @@ function staffForm(id) {
     <label>Access<select name="role">${roles.map(r => html`<option value="${r}" ${r === p.role ? 'selected' : ''}>${{ employee: 'Employee', manager: 'Manager', hr: 'HR', admin: 'Admin' }[r]}</option>`)}</select></label>
     ${id ? html`<label>Last working day<input type="date" name="exit_date" value="${p.exit_date}"></label>` : ''}</div>
     ${id && id !== me.id ? html`<label class="check"><input type="checkbox" name="active" ${p.active ? 'checked' : ''}>Can use the app (untick when someone leaves)</label>` : ''}
+    <label class="check"><input type="checkbox" name="office_account" ${p.office_account ? 'checked' : ''}>Office account, not a person (left out of the Wall, attendance, leave and payroll)</label>
     <div class="row">${closeBtn}<button class="btn main">Save</button></div></form>`);
 }
 
@@ -668,8 +674,8 @@ const actions = {
   async account() {
     const photo = me.photo_path && await api.fileUrl('photos', me.photo_path).catch(() => null);
     open(html`<div class="stack"><div class="row">${photo ? html`<img class="photo" src="${photo}" alt="Your photo">` : ''}<div class="grow"><h1>${me.name}</h1><p class="muted">${me.email}<br>${me.emp_code}. ${me.designation ?? ''}</p></div></div>
-    <section class="stack"><h2>My journey</h2>${journeyView(me)}</section>
-    <label class="btn">${photo ? 'Change my photo' : 'Add my photo'} (up to 1 MB)<input type="file" accept="image/*" hidden data-change="photo" data-own data-id="${me.id}"></label><p class="small muted">Everyone in the company can see your photo, designation, department, phone number, email and journey on the Wall.</p>
+    ${me.office_account ? '' : html`<section class="stack"><h2>My journey</h2>${journeyView(me)}</section>`}
+    <label class="btn">${photo ? 'Change my photo' : 'Add my photo'} (up to 1 MB)<input type="file" accept="image/*" hidden data-change="photo" data-own data-id="${me.id}"></label>${me.office_account ? '' : html`<p class="small muted">Everyone in the company can see your photo, designation, department, phone number, email and journey on the Wall.</p>`}
     <button class="btn" data-do="install">Add to home screen</button><button class="btn" data-do="newPassword">Change password</button><button class="btn danger" data-do="logout">Sign out</button>${closeBtn}</div>`);
   },
   newPassword: () => { dialog.close(); passwordScreen(); },
@@ -698,6 +704,7 @@ const forms = {
     if ((row.extra_off_day === null) !== !weeks.length) throw new Error('For an extra day off, choose both the day and which weeks');
     row.extra_off_day = row.extra_off_day === null ? null : +row.extra_off_day;
     row.extra_off_weeks = weeks.length ? weeks : null;
+    row.office_account = f.has('office_account');
     if (d.id && d.id !== me.id) {
       row.active = f.has('active');
       if (!row.active && !row.exit_date) throw new Error('Enter the last working day');
@@ -821,11 +828,11 @@ function load(page) { // without the loading sign
 }
 // Loads the other pages ahead, so the first tap on each one is instant.
 async function getReady() {
-  const first = ['attendance', 'leave', ...(leads() ? ['team'] : []), ...(isHr() ? ['staff'] : []), 'slips'], then = ['wall', 'home', 'history', ...(isHr() ? ['payroll', 'settings', 'calendar'] : [])];
+  const first = [...(me.office_account ? [] : ['attendance', 'leave']), ...(leads() ? ['team'] : []), ...(isHr() ? ['staff'] : []), ...(me.office_account ? [] : ['slips'])], then = ['wall', 'home', 'history', ...(isHr() ? ['payroll', 'settings', 'calendar'] : [])];
   for (const group of [first, then]) await Promise.allSettled(group.filter(p => !kept.has(p)).map(load));
 }
 async function render(tapped = false) {
-  const nav = [['home', 'Home'], ['attendance', 'Attendance'], ['leave', 'Leave'], ['wall', 'Wall'], ...(leads() ? [['team', 'Team']] : []), ...(isHr() ? [['staff', 'Staff']] : [])];
+  const nav = [['home', 'Home'], ...(me.office_account ? [] : [['attendance', 'Attendance'], ['leave', 'Leave']]), ['wall', 'Wall'], ...(leads() ? [['team', 'Team']] : []), ...(isHr() ? [['staff', 'Staff']] : [])];
   let page = location.hash.slice(1) || 'home';
   if (!nav.some(n => n[0] === page) && !['slips', 'history'].includes(page) && !(['settings', 'calendar', 'payroll'].includes(page) && isHr())) page = 'home';
   const mine = ++turn, before = tapped && kept.get(page);
