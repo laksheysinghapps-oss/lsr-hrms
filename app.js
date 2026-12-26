@@ -23,7 +23,7 @@ function wait(promise) {
   return promise;
 }
 // Every request to the server goes through wait(), so no page or button has to remember to.
-const READS = ['uid', 'list', 'fileUrl', 'fileUrls', 'employee_wall', 'outside_report', 'rpcAll', 'open_app', 'leave_balance', 'my_missed_days', 'my_payslips', 'payroll', 'month_plan', 'salary_history', 'get_pay_details'];
+const READS = ['uid', 'list', 'fileUrl', 'fileUrls', 'employee_wall', 'outside_report', 'rpcAll', 'open_app', 'leave_balance', 'my_missed_days', 'my_payslips', 'payroll', 'month_plan', 'salary_history', 'get_pay_details', 'report_key_info'];
 const api = server && Object.fromEntries(Object.entries(server).map(([k, f]) => [k, (...a) => {
   const p = Promise.resolve(f(...a));
   if (!READS.includes(k === 'rpc' ? a[0] : k)) { forget(); p.then(forget, forget); } // something was saved, so pages kept ready are out of date
@@ -259,7 +259,7 @@ const pages = {
   },
 
   async settings() {
-    let types, rates; [types, holidays, rates] = await Promise.all([api.list('leave_types', 'code'), api.list('holidays', 'day'), api.list('leave_rates', 'from_month')]);
+    let types, rates, keys; [types, holidays, rates, keys] = await Promise.all([api.list('leave_types', 'code'), api.list('holidays', 'day'), api.list('leave_rates', 'from_month'), me.role === 'admin' ? api.rpc('report_key_info', {}) : []]);
     const type = c => types.find(t => t.code === c), rate = rates.at(-1);
     const s = settings;
     return html`<h1>Settings</h1>
@@ -285,6 +285,10 @@ const pages = {
         <label>Usual probation (months, 0 for none)<input type="number" min="0" max="24" name="probation_months" value="${s.probation_months}"></label>
         <label>Usual notice period (days)<input type="number" min="0" max="180" name="notice_days" value="${s.notice_days}"></label></div>
         <button class="btn main">Save</button></form>
+      ${me.role === 'admin' ? html`<section class="card stack"><h2>Monthly salary email</h2>
+        <p class="small muted">On the 2nd of every month, a Google script emails last month's full salary report. It needs a key from here to read the salaries.</p>
+        <p>${keys[0] ? `Key made on ${date(keys[0].made_at.slice(0, 10), { day: 'numeric', month: 'short', year: 'numeric' })}. ${keys[0].used_at ? `Last report read on ${new Date(keys[0].used_at).toLocaleString('en-IN', { timeZone: tz(), day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}.` : 'Not used yet.'}` : 'No key yet, so no report can be read.'}</p>
+        <div class="row"><button class="btn main" data-do="reportKey" data-old="${keys[0] ? 1 : ''}">${keys[0] ? 'Make a new key' : 'Make a key'}</button>${keys[0] ? html`<button class="btn danger" data-do="stopReportKey">Turn off</button>` : ''}</div></section>` : ''}
       <form class="card stack" data-form="leaveTypes"><h2>Leave</h2><div class="fields">
         <label>Sick Leave days earned each month<input type="number" step="0.25" min="0" max="10" name="sl" value="${num(rate.monthly_days)}" required></label>
         <label>This number applies from<input type="month" name="from" value="${rate.from_month.slice(0, 7)}" required></label>
@@ -716,6 +720,17 @@ const actions = {
     await saveSheet(`Bank-transfer-${payMonth}.xlsx`, 'Transfer', [['Beneficiary name', 'Account number', 'IFSC', 'Amount', 'Bank', 'Remark'], ...ready.map(r => [r.account_name || r.name, r.account_number, r.ifsc, num(r.net), r.bank_name, `Salary ${monthName(payMonth)}`])]);
     const left = rows.filter(r => !ready.includes(r)).map(r => r.name);
     if (left.length) alert(`Not in the file, because the bank details were missing when the month was finalised: ${left.join(', ')}`);
+  },
+  async reportKey(b) {
+    if (b.old && !confirm('The key in use now will stop working. Make a new one?')) return;
+    const key = await api.rpc('new_report_key', {}); await render();
+    open(html`<div class="stack"><h1>Report key</h1><p>Copy it into the Google script now. It is shown only once. Do not send it to anyone: it opens everyone's salary and bank details.</p>
+      <label>Key<input id="reportKey" value="${key}" readonly></label><div class="row">${closeBtn}<button class="btn main" data-do="copyKey">Copy</button></div></div>`);
+  },
+  async copyKey() { const i = $('#reportKey'); i.select(); await navigator.clipboard.writeText(i.value); toast('Copied'); },
+  async stopReportKey() {
+    if (!confirm('Turn off the monthly salary email? The key will stop working.')) return;
+    await api.rpc('stop_report_key', {}); toast('Turned off'); await render();
   },
   async payExcel() {
     const rows = await api.rpc('payroll', { p_month: payMonth + '-01' }), add = (r, k) => r[k].reduce((t, i) => t + num(i.amount), 0);
