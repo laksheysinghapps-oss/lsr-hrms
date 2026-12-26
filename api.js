@@ -6,6 +6,11 @@ export const mode = SUPABASE_URL ? 'live' : local ? 'demo' : 'unconfigured';
 function live() {
   const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
   const ok = async p => { const { data, error } = await p; if (error) throw new Error(error.message); return data; };
+  const staffLogin = async body => {
+    const { data, error } = await sb.functions.invoke('staff-login', { body });
+    if (error) throw new Error((await error.context?.json?.().catch(() => null))?.error ?? error.message);
+    return data;
+  };
   return {
     uid: async () => (await sb.auth.getSession()).data.session?.user.id,
     login: (email, password) => ok(sb.auth.signInWithPassword({ email, password })),
@@ -30,11 +35,8 @@ function live() {
     fileUrl: async (bucket, path) => (await ok(sb.storage.from(bucket).createSignedUrl(path, 300))).signedUrl,
     fileUrls: async (bucket, paths) => Object.fromEntries((await ok(sb.storage.from(bucket).createSignedUrls(paths, 3600))).filter(f => f.signedUrl).map(f => [f.path, f.signedUrl])),
     removeFiles: (bucket, paths) => ok(sb.storage.from(bucket).remove(paths)),
-    staffLogin: async employee_id => {
-      const { data, error } = await sb.functions.invoke('staff-login', { body: { employee_id } });
-      if (error) throw new Error((await error.context?.json?.().catch(() => null))?.error ?? error.message);
-      return data;
-    },
+    staffLogin: employee_id => staffLogin({ employee_id }),
+    join: (join, password) => staffLogin({ join, password }),
   };
 }
 
@@ -67,6 +69,7 @@ function demo() {
     fileUrls: async (bucket, paths) => Object.fromEntries(await Promise.all(paths.map(async path => [path, await call('file', { bucket, path })]))),
     removeFiles: (bucket, paths) => call('removeFiles', { bucket, paths }),
     staffLogin: employee_id => call('staffLogin', { employee_id }),
+    join: (token, password) => call('join', { token, password }),
   };
 }
 

@@ -23,7 +23,7 @@ function wait(promise) {
   return promise;
 }
 // Every request to the server goes through wait(), so no page or button has to remember to.
-const READS = ['uid', 'list', 'fileUrl', 'fileUrls', 'employee_wall', 'outside_report', 'rpcAll', 'open_app', 'leave_balance', 'my_missed_days', 'my_payslips', 'my_salary', 'payroll', 'month_plan', 'salary_history', 'get_pay_details', 'report_key_info'];
+const READS = ['uid', 'list', 'fileUrl', 'fileUrls', 'employee_wall', 'outside_report', 'rpcAll', 'open_app', 'leave_balance', 'my_missed_days', 'my_payslips', 'my_salary', 'invitation', 'invitations', 'payroll', 'month_plan', 'salary_history', 'get_pay_details', 'report_key_info'];
 const api = server && Object.fromEntries(Object.entries(server).map(([k, f]) => [k, (...a) => {
   const p = Promise.resolve(f(...a));
   if (!READS.includes(k === 'rpc' ? a[0] : k)) { forget(); p.then(forget, forget); } // something was saved, so pages kept ready are out of date
@@ -82,6 +82,19 @@ function loginScreen() {
     <p class="small muted">Forgot your password? Ask HR to reset it.</p>
     ${mode === 'demo' ? html`<p class="small muted">Demo: admin@demo.test, hr@demo.test, manager@demo.test or sales1@demo.test. Password: demo1234</p>` : ''}
   </form>`;
+}
+
+// Opened from the link in an invitation email.
+async function joinScreen(token) {
+  const [who] = await api.rpc('invitation', { p_token: token });
+  app.innerHTML = who ? html`<form class="login" data-form="join" data-token="${token}"><img src="./icon-192.png" alt=""><div><h1>Welcome, ${who.name}</h1>
+    <p class="muted">Choose a password for LSR HRMS. You will sign in with <b>${who.email}</b>.</p></div>
+    <input type="email" name="email" value="${who.email}" autocomplete="username" readonly hidden>
+    <label>New password (at least 10 characters)<input name="password" type="password" minlength="10" maxlength="72" autocomplete="new-password" required></label>
+    <label>Type it again<input name="again" type="password" minlength="10" maxlength="72" autocomplete="new-password" required></label>
+    <button class="btn main">Save and open the portal</button></form>`
+    : html`<div class="login"><img src="./icon-192.png" alt=""><h1>This link no longer works</h1><p>It works once, for 7 days, and a newer invitation replaces it. If you have already chosen a password, sign in. If not, ask HR to send a new invitation.</p>
+      <button class="btn main" data-do="leaveJoin">Go to sign in</button></div>`;
 }
 
 function passwordScreen() {
@@ -189,7 +202,10 @@ const pages = {
       <div id="wall" aria-live="polite">${wallCards('')}</div>`;
   },
   async staff() {
+    invites = await api.rpc('invitations', {});
+    const n = canInvite().length;
     return html`<div class="row"><h1 class="grow">Staff</h1><a class="btn" href="#payroll">Payroll</a><a class="btn" href="#history">Leave history</a><a class="btn" href="#calendar">Off days</a><a class="btn" href="#settings">Settings</a><button class="btn main" data-do="editStaff">Add employee</button></div>
+      ${n ? html`<section class="card row"><p class="grow"><b>${n} ${n > 1 ? 'employees have' : 'employee has'} not been invited yet.</b> Email them a private link to choose their own password.</p><button class="btn" data-do="inviteAll">Send invitations</button></section>` : ''}
       <label>Search an employee to see their journey<input type="search" data-input="findStaff" placeholder="Name, employee code or designation" autocomplete="off"></label>
       <div id="found" class="stack" aria-live="polite">${staffList('')}</div>`;
   },
@@ -459,11 +475,31 @@ function wallCards(search) {
     return html`<li><button data-do="wallPerson" data-id="${p.id}">${face(p)}<b>${p.name}</b><span class="small muted">${p.designation}</span>${n ? html`<span class="years">★ ${n} year${n > 1 ? 's' : ''}</span>` : ''}</button></li>`; })}</ul>`;
 }
 
+let invites = [];
+// People who do not clock in are left out here, and invited one at a time from their own page.
+// HR staff and admins can only be invited by an admin. The server has the same rule.
+// Someone whose invitation still works is left out too, because a new one would stop the link they already have.
+const canInvite = () => people.filter(p => !['sent', 'sending'].includes(inviteState(p.id)?.[2]) && p.active && !p.user_id && !p.office_account && !p.no_attendance && (me.role === 'admin' || !['admin', 'hr'].includes(p.role)));
+function inviteState(id) {
+  const i = invites.find(x => x.employee_id === id), short = t => date(localDay(t), { day: 'numeric', month: 'short' });
+  if (!i) return null;
+  if (new Date(i.expires_at) < new Date()) return ['Invitation expired', `The invitation expired on ${short(i.expires_at)}. Send a new one.`];
+  if (i.sent_at) return [`Invited ${short(i.sent_at)}`, `Invitation emailed on ${short(i.sent_at)}. The link works until ${short(i.expires_at)}.`, 'sent'];
+  return Date.now() - new Date(i.made_at) > 20 * 60000 ? ['Invitation not sent', 'The invitation email did not go out. Send it again. If this repeats, check the email key in Settings.'] : ['Sending invitation', 'The invitation email goes out within about 5 minutes.', 'sending'];
+}
+async function inviteDialog(list) {
+  open(html`<form class="stack" data-form="invite" data-ids="${list.map(p => p.id).join()}"><h1>Send ${list.length > 1 ? `${list.length} invitations` : 'invitation'}</h1>
+    <p>Each person gets an email with a private link to choose their own password, and steps to add the portal to the home screen. The link works once, for 7 days.</p>
+    <ul class="list">${list.map(p => html`<li><b>${p.name}</b><br><span class="small muted">${p.email}</span></li>`)}</ul>
+    <p>Check that each email address is right: whoever opens the link gets that person's login.</p>
+    <div class="row">${closeBtn}<button class="btn main">Send</button></div></form>`);
+}
+
 // Everyone in a short list, or the journey of each person who matches the search.
 function staffList(search) {
   const words = search.toLowerCase().split(/\s+/).filter(Boolean), sorted = people.toSorted((a, b) => b.active - a.active || a.name.localeCompare(b.name));
   const found = sorted.filter(p => { const all = [p.name, p.emp_code, p.designation, p.department].join(' ').toLowerCase(); return words.every(w => all.includes(w)); });
-  const status = p => p.office_account && p.active && p.user_id ? html`<span class="tag muted">Office account</span>` : !p.active ? html`<span class="tag muted">Inactive</span>` : !p.user_id ? html`<span class="tag warn">No login yet</span>` : '';
+  const status = p => p.office_account && p.active && p.user_id ? html`<span class="tag muted">Office account</span>` : !p.active ? html`<span class="tag muted">Inactive</span>` : !p.user_id ? html`<span class="tag warn">${inviteState(p.id)?.[0] ?? 'No login yet'}</span>` : '';
   const open = p => html`<button class="btn" data-do="viewStaff" data-id="${p.id}">Open</button>`;
   if (!found.length) return html`<p class="muted">No employee matches "${search.trim()}".</p>`;
   if (words.length) return found.map(p => html`<section class="card stack"><div class="row"><div class="grow"><h2>${p.name}</h2><p class="muted">${p.designation || 'No designation yet'}</p></div>${status(p)}${open(p)}</div>${p.office_account ? html`<p class="small muted">Office account, not a person.</p>` : journeyView(p)}</section>`).join('');
@@ -485,8 +521,9 @@ async function staffDialog(id) {
       <p class="muted">${p.emp_code}. ${p.designation ?? ''}</p><p class="small">${p.email}<br>${p.mobile ?? ''}</p>
       <p class="small muted">Joined ${date(p.joining_date, { day: 'numeric', month: 'short', year: 'numeric' })}. Reports to ${p.manager_id ? nameOf(p.manager_id) : 'no one'}.</p><p class="small muted">Week off: ${offText(p)}${p.no_attendance ? '. Does not clock in' : canWorkOutside(p) ? '. Sales: can clock in outside the office with the manager\'s approval' : ''}</p></div></div>
     <div class="row"><button class="btn" data-do="editStaff" data-id="${id}">Edit details</button>${p.office_account ? '' : html`<button class="btn" data-do="salary" data-id="${id}">Salary</button>`}${editPay(id) && !p.office_account ? html`<button class="btn" data-do="letters" data-id="${id}">Letters</button>` : ''}
-      ${p.active && !locked && id !== me.id ? html`<button class="btn" data-do="staffLogin" data-id="${id}">${p.user_id ? 'Reset password' : 'Create login'}</button>` : ''}
+      ${p.active && !locked && !p.user_id ? html`<button class="btn main" data-do="inviteOne" data-id="${id}">Send invitation</button>` : ''}${p.active && !locked && id !== me.id ? html`<button class="btn" data-do="staffLogin" data-id="${id}">${p.user_id ? 'Reset password' : 'Create login'}</button>` : ''}
       <label class="btn">${photo ? 'Change photo' : 'Add photo'} (up to 1 MB)<input type="file" accept="image/*" hidden data-change="photo" data-id="${id}"></label></div>
+    ${!p.user_id && inviteState(id) ? html`<p>${inviteState(id)[1]}</p>` : ''}
     ${p.office_account ? html`<p><b>Office account.</b> It is left out of the Wall, attendance, leave and payroll.</p>` : html`<section class="stack"><h2>Journey</h2>${journeyView(p)}</section>`}
     <section class="stack"><h2>Documents and letters (HR only)</h2>${docs.filter(d => d.employee_id === id).map(d => html`<div class="row"><span class="grow">${d.kind}</span>
         <button class="btn" data-do="openDoc" data-path="${d.path}">Open</button><button class="btn danger" data-do="deleteDoc" data-id="${d.id}" data-path="${d.path}" data-emp="${id}" data-kind="${d.kind}">Delete</button></div>`)}
@@ -674,6 +711,9 @@ const actions = {
   addLeave: b => leaveForm(planWho, b.day ?? (planMonth === today().slice(0, 7) ? today() : planMonth + '-01')),
   viewStaff: b => { leaveDay = undefined; return staffDialog(b.id); },
   editStaff: b => staffForm(b.id),
+  inviteAll: () => inviteDialog(canInvite()),
+  inviteOne: b => inviteDialog([people.find(p => p.id === b.id)]),
+  leaveJoin: () => { window.history.replaceState(null, '', '#home'); location.reload(); },
   async staffLogin(b) {
     const p = people.find(x => x.id === b.id);
     if (p.user_id && !confirm(`Reset the password for ${p.name}? The old one stops working.`)) return;
@@ -736,7 +776,7 @@ const actions = {
   },
   async copyKey() { const i = $('#reportKey'); i.select(); await navigator.clipboard.writeText(i.value); toast('Copied'); },
   async stopReportKey() {
-    if (!confirm('Turn off the monthly salary email? The key will stop working.')) return;
+    if (!confirm('Turn off the monthly salary email and staff invitations? The key will stop working.')) return;
     await api.rpc('stop_report_key', {}); toast('Turned off'); await render();
   },
   async payExcel() {
@@ -764,6 +804,17 @@ const actions = {
 
 const forms = {
   async login(f) { await api.login(f.get('email').trim().toLowerCase(), f.get('password')); await start(); },
+  async invite(f, d) {
+    const ids = d.ids.split(',');
+    await api.rpc('invite_staff', { p_employees: ids }); dialog.close();
+    toast(`${ids.length > 1 ? 'Invitations' : 'Invitation'} will go out within about 5 minutes`); await render();
+  },
+  async join(f, d) {
+    if (f.get('password') !== f.get('again')) throw new Error('The two passwords do not match');
+    const { email } = await api.join(d.token, f.get('password'));
+    window.history.replaceState(null, '', '#home'); // the link is used up
+    await api.logout(); await api.login(email, f.get('password')); toast('Password saved. Welcome!'); await start();
+  },
   async password(f) {
     if (f.get('password') !== f.get('again')) throw new Error('The two passwords do not match');
     await api.changePassword(f.get('password')); await api.rpc('password_changed', {}); toast('Password saved'); await start();
@@ -896,7 +947,7 @@ document.addEventListener('input', e => {
   if (e.target.dataset.input === 'findWall') $('#wall').innerHTML = wallCards(e.target.value);
   if (e.target.dataset.input === 'findStaff') $('#found').innerHTML = staffList(e.target.value);
 });
-addEventListener('hashchange', () => { if (me && settings) run(null, () => render(true)); });
+addEventListener('hashchange', () => { if (/^#join=/.test(location.hash)) return location.reload(); if (me && settings) run(null, () => render(true)); });
 
 // ---------- Start ----------
 let turn = 0, saves = 0, readyTimer;
@@ -961,6 +1012,8 @@ async function keepUpToDate() {
 
 async function start() {
   if (!api) { app.innerHTML = html`<p class="boot">Setup is not finished: add the Supabase address and key to config.js.</p>`; return; }
+  const link = location.hash.match(/^#join=(\w+)$/);
+  if (link) return joinScreen(link[1]);
   const uid = await api.uid();
   if (!uid) return loginScreen();
   const all = await api.rpc('open_app', {});
