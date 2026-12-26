@@ -15,13 +15,13 @@ export const earnings = s => [['Basic Salary', s.basic], ['House Rent Allowance 
 export const cuts = s => [['Provident fund (PF)', s.pf], ['ESI', s.esi], ['Income tax (TDS)', s.tds], ...s.deductions.map(i => [i.label, i.amount])].filter(r => n(r[1]));
 
 export function payslipPdf(s, company, monthName) {
-  const L = 48, M = 306, R = 547, out = [...letterhead(company), text(L, 736, `Salary slip for ${monthName}`, 13, true), line(724)];
+  const L = 48, M = 306, R = 547, out = [...letterhead(company), text(L, 748, `Salary slip for ${monthName}`, 13, true), line(736)];
   const joined = new Date(s.joining_date + 'T00:00:00Z').toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
   const info = [['Name', s.name], ['Employee code', s.emp_code], ['Designation', s.designation], ['Department', s.department], ['Joining Date', joined],
     ['Days in month', s.days], ['Unpaid days', n(s.unpaid_days)], ['Paid days', n(s.paid_days)], ['Bank account', s.account_number && `Ending ${s.account_number.slice(-4)}`], ['PAN', s.pan]];
-  info.forEach(([k, v], i) => { const x = i < 5 ? L : M, y = 704 - (i % 5) * 17; out.push(text(x, y, k, 9, false, true), text(x + 92, y, v === 0 ? 0 : v || '-', 9.5)); });
+  info.forEach(([k, v], i) => { const x = i < 5 ? L : M, y = 716 - (i % 5) * 17; out.push(text(x, y, k, 9, false, true), text(x + 92, y, v === 0 ? 0 : v || '-', 9.5)); });
 
-  let y = 603;
+  let y = 615;
   const block = (x, end, title, rows) => { out.push(text(x, y, title, 10.5, true)); rows.forEach(([k, v], i) => out.push(text(x, y - 22 - i * 17, k, 9.5), right(end, y - 22 - i * 17, v, 9.5))); };
   const e = earnings(s), c = cuts(s);
   out.push(line(y + 16)); block(L, M - 24, 'Earnings (Rs.)', e); block(M, R, 'Deductions (Rs.)', c);
