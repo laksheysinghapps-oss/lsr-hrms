@@ -52,11 +52,14 @@ const num = n => Number(n);
 const rs = n => (num(n) < 0 ? '-' : '') + '₹' + Math.abs(n).toLocaleString('en-IN');
 const monthName = m => date(m.slice(0, 7) + '-01', { month: 'long', year: 'numeric' });
 const STATUS = {
+  T: ['Test', 'muted'],
   P: ['Present', 'good'], HD: ['Half day', 'warn'], A: ['Absent', 'bad'], MP: ['No clock-out', 'warn'], IN: ['Working', 'good'], L: ['Leave', ''],
   HL: ['Half-day leave', ''], HA: ['Half leave, half absent', 'bad'], H: ['Holiday', 'muted'], WO: ['W/O', 'muted'], '': ['Not in yet', 'muted'],
 };
 const tag = r => html`<span class="tag ${STATUS[r.status][1]}">${STATUS[r.status][0]}${r.leave_code ? ` (${r.leave_code})` : ''}</span>${r.late ? html` <span class="tag warn">Late</span>` : ''}`;
-const report = (from, to) => api.rpcAll('attendance_report', { p_from: from, p_to: to });
+// Clock-ins made before attendance starts are only tests, so they are never called absent or late.
+const markTests = rows => rows.map(r => r.in_at && r.day < settings.attendance_from ? { ...r, status: 'T', late: false } : r);
+const report = async (from, to) => markTests(await api.rpcAll('attendance_report', { p_from: from, p_to: to }));
 
 function toast(text) { $('#toast').textContent = text; clearTimeout(toast.t); toast.t = setTimeout(() => $('#toast').textContent = '', 5000); }
 function open(content) { dialog.innerHTML = content; if (!dialog.open) dialog.showModal(); }
@@ -86,25 +89,26 @@ const pages = {
   async home() {
     const d = today();
     const ready = opening; opening = null; // came with the first request
-    const [missed, rows, balance, requests] = ready ? [ready.missed, ready.rows, ready.balance, ready.requests] : await Promise.all([
+    const [missed, rows, balance, requests] = ready ? [ready.missed, markTests(ready.rows), ready.balance, ready.requests] : await Promise.all([
       api.rpc('my_missed_days', {}), report(d, d), api.rpc('leave_balance', { p_employee: me.id }), leads() ? api.list('leave_requests', 'created_at', true) : []]);
     const mine = rows.find(r => r.employee_id === me.id);
     const team = rows.filter(r => r.employee_id !== me.id);
     const waiting = requests.filter(r => r.status === 'pending' && r.employee_id !== me.id).length;
     const n = s => team.filter(r => s.includes(r.status)).length, started = d >= settings.attendance_from;
     return html`<div><h1>Hello, ${me.name}</h1><p class="muted">${date(d, { weekday: 'long', day: 'numeric', month: 'long' })}</p></div>
-      ${!started ? html`<section class="card punch"><p>Attendance starts on <b>${date(settings.attendance_from, { weekday: 'long', day: 'numeric', month: 'long' })}</b>. You can clock in from that day.</p></section>`
-      : html`<section class="card punch stack">
+      <section class="card punch stack">
+        ${started ? '' : html`<p><b>Test now, it does not count.</b> Attendance starts on ${date(settings.attendance_from, { weekday: 'long', day: 'numeric', month: 'long' })}. Until then, clock-ins are erased every night and do not change salary.</p>`}
         <div class="row"><div class="grow"><p class="muted small">Clock in</p><time>${time(mine?.in_at)}</time></div>
           <div class="grow"><p class="muted small">Clock out</p><time>${time(mine?.out_at)}</time></div></div>
-        ${mine?.out_at ? html`<p>Done for today. You worked ${num(mine.hours).toFixed(1)} hours.</p>`
+        ${mine?.out_at && !started ? html`<p>Test done: clock in and clock out both work.</p><button class="btn gold big" data-do="punch" data-kind="in">Test again</button>`
+          : mine?.out_at ? html`<p>Done for today. You worked ${num(mine.hours).toFixed(1)} hours.</p>`
           : html`<button class="btn gold big" data-do="punch" data-kind="${mine?.in_at ? 'out' : 'in'}">${mine?.in_at ? 'Clock out' : 'Clock in'}</button>
           <p class="muted small">Takes a selfie and your location at this moment only.</p>`}
-      </section>`}
+      </section>
       ${missedNote(missed)}
-      ${leads() && (started || waiting) ? html`<section class="stack">${started ? html`<h2>Team today</h2><div class="stats">
+      ${leads() ? html`<section class="stack"><h2>Team today</h2><div class="stats">
         <div><b>${team.filter(r => r.in_at).length}</b><span>Came in</span></div><div><b>${team.filter(r => r.late).length}</b><span>Late</span></div>
-        <div><b>${n(['L', 'HL', 'HA'])}</b><span>On leave</span></div><div><b>${n([''])}</b><span>Not in yet</span></div></div>` : ''}
+        <div><b>${n(['L', 'HL', 'HA'])}</b><span>On leave</span></div><div><b>${n([''])}</b><span>Not in yet</span></div></div>
         ${waiting ? html`<a class="btn" href="#team" data-do="approvals">${waiting} leave request${waiting > 1 ? 's' : ''} waiting for you</a>` : ''}</section>` : ''}
       <section class="stack"><h2>Leave balance</h2>${balanceTiles(balance)}</section>
       <a class="btn" href="#slips">My salary slips</a>
@@ -320,7 +324,7 @@ async function excel() {
   const at = new Map(rows.map(r => [r.employee_id + r.day, r]));
   add('Summary', [['Code', 'Name', 'Department', ...COLS.map(c => c[0])], ...sums.map(s => [s.code, s.name, s.department, ...COLS.map(c => +c[1](s))])], [10, 24, 16, ...COLS.map(() => 12)]);
   add('Register', [['Code', 'Name', ...days.map(d => +d.slice(8))], ...sums.map(s => [s.code, s.name, ...days.map(d => { const r = at.get(s.id + d); return r ? (r.status === 'WO' ? 'W/O' : r.status) + (r.late ? ' late' : '') : ''; })]),
-    [], ['Key', Object.entries(STATUS).filter(([k]) => k).map(([k, v]) => `${k === 'WO' ? 'W/O' : k} = ${k === 'WO' ? 'Week off' : v[0]}`).join(', ')]], [10, 24, ...days.map(() => 7)]);
+    [], ['Key', Object.entries(STATUS).filter(([k]) => k && k !== 'T').map(([k, v]) => `${k === 'WO' ? 'W/O' : k} = ${k === 'WO' ? 'Week off' : v[0]}`).join(', ')]], [10, 24, ...days.map(() => 7)]);
   add('Daily log', [['Date', 'Code', 'Name', 'Status', 'Late', 'In', 'Out', 'Hours', 'Leave', 'HR note'], ...rows.filter(r => r.day <= today()).map(r =>
     [r.day, r.emp_code, r.name, STATUS[r.status][0], r.late ? 'Yes' : '', time24(r.in_at), time24(r.out_at), r.hours == null ? '' : num(r.hours), r.leave_code ?? '', r.note ?? ''])], [12, 10, 24, 16, 7, 8, 8, 8, 8, 30]);
   X.writeFile(book, `Attendance-${month}.xlsx`);
