@@ -1,7 +1,7 @@
 import { api as server, mode } from './api.js';
 import { payslipPdf, earnings, cuts } from './payslip.js';
 import { textPdf } from './pdf.js';
-import { LETTERS, draft } from './letters.js';
+import { LETTERS, ADDRESS, draft } from './letters.js';
 import { themeFor, celebrate } from './themes.js';
 
 const $ = s => document.querySelector(s);
@@ -477,8 +477,9 @@ async function letterForm(id, kind) {
     ${box('date', 'Letter date', today(), 'type="date" required')}${box('designation', 'Position', p.designation)}${box('department', 'Department', p.department, '')}${box('joining_date', 'Joining date', p.joining_date, 'type="date" required')}
     ${full ? html`${box('salary', 'Total salary a month (₹)', salary ? num(salary.basic) + num(salary.hra) + num(salary.conveyance) + num(salary.other) : '', 'type="number" min="1" step="1" required')}${box('work_place', 'Place of work', s.work_place)}${box('reports_to', 'Reports to', p.manager_id ? nameOf(p.manager_id) : '', '')}
       ${box('probation_months', 'Probation (months, 0 for none)', s.probation_months, 'type="number" min="0" max="24" required')}${box('notice_days', 'Notice period (days, 0 to leave out)', s.notice_days, 'type="number" min="0" max="180" required')}`
-      : box('exit_date', 'Last working day', p.exit_date, 'type="date" required')}
-    ${kind === 'offer' ? box('accept_by', 'Accept by', '', 'type="date" required') : ''}${box('signatory_name', 'Signed by', s.signatory_name)}${box('signatory_title', 'Their title', s.signatory_title)}</div>
+      : html`${box('exit_date', 'Last working day', p.exit_date, 'type="date" required')}<label>Write about them as<select name="address" required><option value="">Choose</option>${Object.entries(ADDRESS).map(([k, a]) => html`<option value="${k}">${a.label}</option>`)}</select></label>`}
+    ${kind === 'offer' ? box('accept_by', 'Accept by', '', 'type="date" required') : ''}${box('signatory_name', full ? 'Signed by' : 'Signed by (optional)', s.signatory_name, full ? 'required' : '')}${box('signatory_title', 'Their title', s.signatory_title ?? (full ? '' : 'HR Manager'))}
+    ${full ? '' : html`${box('contact_phone', 'Contact phone (optional)', '', 'type="tel" maxlength="20"')}${box('contact_email', 'Contact email (optional)', '', 'type="email"')}`}</div>
     <div class="row">${closeBtn}<button class="btn main">Write the letter</button></div></form>`);
 }
 
@@ -684,7 +685,7 @@ const forms = {
     const body = draft(letter.kind, v, { company: settings.company_name, name: p.name, code: p.emp_code, parts: split(+v.salary || 0), weekOff: offText(p),
       leave: `Sick Leave of ${num(sick.monthly_days)} days a month, and Earned Leave of ${num(types.find(t => t.code === 'EL').yearly_days)} days after completing 1 year.`,
       hours: `Office starts at ${start}. A full working day is ${num(settings.full_day_hours)} hours.` });
-    open(html`<form class="stack" data-form="letterText"><div><h1>${LETTERS[letter.kind]}: ${p.name}</h1><p class="muted">Read it and change anything you like. Lines that start with # are printed as bold headings.</p></div>
+    open(html`<form class="stack" data-form="letterText"><div><h1>${LETTERS[letter.kind]}: ${p.name}</h1><p class="muted">Read it and change anything you like. Lines that start with # are bold headings, and words between ** and ** are bold.</p></div>
       <label>Letter<textarea name="body" rows="18" required>${body}</textarea></label><div class="row"><button type="button" class="btn" data-do="newLetter" data-id="${letter.id}" data-kind="${letter.kind}">Back</button><button class="btn main">Make PDF</button></div></form>`);
   },
   async letterText(f) {

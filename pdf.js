@@ -6,9 +6,11 @@ const plain = s => String(s ?? '').replace(/[‘’]/g, "'").replace(/[“”]/g
 const W = [278, 278, 355, 556, 556, 889, 667, 191, 333, 333, 389, 584, 278, 333, 278, 278, ...Array(10).fill(556), 278, 278, 584, 584, 584, 556, 1015,
   667, 667, 722, 722, 667, 611, 778, 722, 278, 500, 667, 556, 833, 722, 778, 667, 778, 722, 667, 611, 722, 667, 944, 667, 667, 611, 278, 278, 278, 469, 556, 333,
   556, 556, 500, 556, 556, 278, 556, 556, 222, 222, 500, 222, 833, 556, 556, 556, 556, 333, 500, 278, 556, 500, 722, 500, 500, 500, 334, 260, 334, 584];
-const width = (s, size, bold) => [...plain(s)].reduce((w, c) => w + (W[c.charCodeAt(0) - 32] ?? 667), 0) * size / 1000 * (bold && /[a-z]/i.test(s) ? 1.08 : 1);
+const width = (s, size, bold) => [...plain(s)].reduce((w, c) => w + (W[c.charCodeAt(0) - 32] ?? 667), 0) * size / 1000 * (bold && /[a-z]/i.test(s) ? /[a-z]/.test(s) ? 1.08 : 1.01 : 1);
 
 export const text = (x, y, s, size = 10, bold = false, grey = false) => `BT ${grey ? '0.38' : '0.1'} g /F${bold ? 2 : 1} ${size} Tf ${x} ${y} Td (${plain(s).replace(/[\\()]/g, '\\$&')}) Tj ET`;
+// One line with bold and plain parts: [[words, bold], ...]. The PDF reader moves along by each part's true width.
+const mixed = (x, y, parts, size) => `BT 0.1 g ${x} ${y} Td ${parts.map(([s, bold]) => `/F${bold ? 2 : 1} ${size} Tf (${plain(s).replace(/[\\()]/g, '\\$&')}) Tj`).join(' ')} ET`;
 export const right = (x, y, v, size = 10, bold = false) => text(x - width(money(v), size, bold), y, money(v), size, bold);
 export const line = (y, x1 = 48, x2 = 547) => `0.8 G 0.7 w ${x1} ${y} m ${x2} ${y} l S`;
 
@@ -31,18 +33,28 @@ export function pdf(pages) {
   return Uint8Array.from(out, ch => ch.charCodeAt(0)); // every character is one byte, so the offsets above are exact
 }
 
-// Plain text to pages. A line that starts with # is printed bold.
+// Plain text to pages. A line that starts with # is a bold heading, one that starts with ^ is bold and centred, and **words** are bold.
 export function textPdf(body, company) {
   const pages = []; let page, y;
   const fresh = () => { page = letterhead(company); page.push(line(752)); y = 726; pages.push(page); };
   fresh();
   for (const raw of body.replace(/\r/g, '').split('\n')) {
-    const bold = raw.startsWith('#'), size = bold ? 11.5 : 10.5, words = raw.replace(/^#\s*/, '').split(/\s+/).filter(Boolean);
+    const centred = raw.startsWith('^'), bold = centred || raw.startsWith('#'), size = bold ? 11.5 : 10.5;
+    // Each word is a list of [letters, bold], as in **2027**. where only the full stop is plain.
+    const words = [[]];
+    raw.replace(/^[#^]\s*/, '').split('**').forEach((s, i) => s.split(/\s+/).forEach((w, j) => { if (j) words.push([]); if (w) words.at(-1).push([w, bold || i % 2 === 1]); }));
+    for (let i = words.length; i--;) if (!words[i].length) words.splice(i, 1);
     if (!words.length) { y -= 9; continue; }
     if (bold && y < 110) fresh(); // keep a heading with the text under it
-    let now = '';
-    const put = () => { if (y < 60) fresh(); page.push(text(48, y, now, size, bold)); y -= 15.5; };
-    for (const w of words) { if (now && width(`${now} ${w}`, size, bold) > 499) { put(); now = w; } else now = now ? `${now} ${w}` : w; }
+    let now = [];
+    const wide = parts => parts.reduce((t, [s, b]) => t + width(s, size, b), 0);
+    const add = (parts, word) => { // a space belongs to the part before it
+      const out = parts.map(p => [...p]); if (out.length) out.at(-1)[0] += ' ';
+      for (const [s, b] of word) if (out.at(-1)?.[1] === b) out.at(-1)[0] += s; else out.push([s, b]);
+      return out;
+    };
+    const put = () => { if (y < 60) fresh(); page.push(mixed(centred ? ((595 - wide(now)) / 2).toFixed(1) : 48, y, now, size)); y -= 15.5; };
+    for (const w of words) { const more = add(now, w); if (now.length && wide(more) > 499) { put(); now = add([], w); } else now = more; }
     put();
   }
   if (pages.length > 1) pages.forEach((p, i) => p.push(text(48, 32, `Page ${i + 1} of ${pages.length}`, 8.5, false, true)));

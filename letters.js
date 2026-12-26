@@ -2,22 +2,41 @@
 const day = d => new Date(d + 'T00:00:00Z').toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
 const rs = n => 'Rs. ' + Number(n).toLocaleString('en-IN');
 export const LETTERS = { offer: 'Offer letter', appointment: 'Appointment letter', experience: 'Experience letter' };
+// How the experience letter speaks about the person. HR chooses; it is never guessed from a name.
+export const ADDRESS = {
+  Mr: { label: 'Mr. (he, his)', title: 'Mr. ', they: 'he', them: 'him', their: 'his', have: 'has' },
+  Ms: { label: 'Ms. (she, her)', title: 'Ms. ', they: 'she', them: 'her', their: 'her', have: 'has' },
+  none: { label: 'No title (they, their)', title: '', they: 'they', them: 'them', their: 'their', have: 'have' },
+};
 
 // f: what HR typed. c: { company, name, code, parts (salary split), weekOff, leave, hours }
 export function draft(kind, f, c) {
   const job = `${f.designation}${f.department ? ` in the ${f.department} department` : ''}`;
   const sign = `For ${c.company}\n\n\n\n${f.signatory_name}\n${f.signatory_title}`;
-  if (kind === 'experience') return `# Experience Letter
+  if (kind === 'experience') {
+    const { title, they, them, their, have } = ADDRESS[f.address], They = they[0].toUpperCase() + they.slice(1), office = `${c.company}, Gurugram`;
+    const contact = [f.contact_phone, f.contact_email].filter(Boolean).join(' | ');
+    return `^ TO WHOMSOEVER IT MAY CONCERN
 
-Date: ${day(f.date)}
 
-To whom it may concern
+# Experience Letter
+**Date:** ${f.date.split('-').reverse().join('/')}
 
-This is to certify that ${c.name} (employee code ${c.code}) worked with ${c.company} from ${day(f.joining_date)} to ${day(f.exit_date)}. At the time of leaving, ${c.name} held the position of ${job}.
+This is to certify that **${title}${c.name}** was employed with **${office}** from **${day(f.joining_date)}** to **${day(f.exit_date)}**.
 
-We thank ${c.name} for the work done with us and wish them success in the future.
+During ${their} tenure with us, ${they} worked in the capacity of **${f.designation}**${f.department ? ` in the **${f.department}** department` : ''}.
 
-${sign}`;
+During the period of ${their} employment, we found ${them} to be sincere, hardworking, and professional in ${their} conduct. ${They} ${have} completed all ${their} responsibilities and ${have} been duly relieved from ${their} duties with effect from **${day(f.exit_date)}**.
+
+We wish ${them} all the best for ${their} future endeavours.
+
+For **${c.company}**
+
+
+
+${f.signatory_name ? `**${f.signatory_name}**\n` : ''}**${f.signatory_title}**
+**${office}**${contact ? `\n**Contact:** ${contact}` : ''}`;
+  }
 
   const salary = `Total salary: ${rs(f.salary)} a month
 Basic Salary: ${rs(c.parts.basic)}
