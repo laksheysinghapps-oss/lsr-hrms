@@ -23,7 +23,7 @@ function wait(promise) {
   return promise;
 }
 // Every request to the server goes through wait(), so no page or button has to remember to.
-const READS = ['uid', 'list', 'fileUrl', 'fileUrls', 'employee_wall', 'rpcAll', 'open_app', 'leave_balance', 'my_missed_days', 'my_payslips', 'payroll', 'month_plan', 'salary_history', 'get_pay_details'];
+const READS = ['uid', 'list', 'fileUrl', 'fileUrls', 'employee_wall', 'outside_report', 'rpcAll', 'open_app', 'leave_balance', 'my_missed_days', 'my_payslips', 'payroll', 'month_plan', 'salary_history', 'get_pay_details'];
 const api = server && Object.fromEntries(Object.entries(server).map(([k, f]) => [k, (...a) => {
   const p = Promise.resolve(f(...a));
   if (!READS.includes(k === 'rpc' ? a[0] : k)) { forget(); p.then(forget, forget); } // something was saved, so pages kept ready are out of date
@@ -59,8 +59,14 @@ const STATUS = {
 };
 const tag = r => html`<span class="tag ${r.late ? '' : STATUS[r.status][1]}">${STATUS[r.status][0]}${r.leave_code ? ` (${r.leave_code})` : ''}</span>${r.late ? html` <span class="tag warn">Late</span>` : ''}`;
 // Clock-ins made before attendance starts are only tests, so they are never called absent or late.
-const markTests = rows => rows.map(r => r.in_at && r.day < settings.attendance_from ? { ...r, status: 'T', late: false } : r);
-const report = async (from, to) => markTests(await api.rpcAll('attendance_report', { p_from: from, p_to: to }));
+// outs: clock-ins and clock-outs made away from the office, put with the day they belong to.
+const markTests = (rows, outs) => rows.map(r => ({ ...r, ...(r.in_at && r.day < settings.attendance_from ? { status: 'T', late: false } : {}), outside: outs.filter(o => o.employee_id === r.employee_id && o.day === r.day) }));
+const outsideOffice = (from, to) => api.rpcAll('outside_report', { p_from: from, p_to: to });
+const report = async (from, to) => markTests(...await Promise.all([api.rpcAll('attendance_report', { p_from: from, p_to: to }), outsideOffice(from, to)]));
+// Everyone whose department is Sales may clock in away from the office, with a remark and approval. The server has the same rule.
+const canWorkOutside = p => /\bsales\b/i.test(p.department ?? '');
+const WAITING = { pending: ['waiting for approval', 'warn'], approved: ['approved', 'good'], rejected: ['rejected', 'bad'] };
+const outsideLines = r => r.outside.map(o => html`<p class="small">${o.kind === 'in' ? 'In' : 'Out'} ${time(o.at)} outside the office: <b class="${WAITING[o.status][1]}">${WAITING[o.status][0]}</b>. ${o.note}${o.reply ? html` <span class="muted">Reply: ${o.reply}</span>` : ''}</p>`);
 
 function toast(text) { $('#toast').textContent = text; clearTimeout(toast.t); toast.t = setTimeout(() => $('#toast').textContent = '', 5000); }
 function open(content) { dialog.innerHTML = content; if (!dialog.open) dialog.showModal(); }
@@ -95,11 +101,12 @@ const pages = {
     }
     const d = today();
     const ready = opening; opening = null; // came with the first request
-    const [missed, rows, balance, requests] = ready ? [ready.missed, markTests(ready.rows), ready.balance, ready.requests] : await Promise.all([
-      api.rpc('my_missed_days', {}), report(d, d), api.rpc('leave_balance', { p_employee: me.id }), leads() ? api.list('leave_requests', 'created_at', true) : []]);
+    const [missed, found, balance, requests, outs] = ready ? [ready.missed, ready.rows, ready.balance, ready.requests, ready.outside] : await Promise.all([
+      api.rpc('my_missed_days', {}), api.rpcAll('attendance_report', { p_from: d, p_to: d }), api.rpc('leave_balance', { p_employee: me.id }), leads() ? api.list('leave_requests', 'created_at', true) : [], outsideOffice(leads() ? dayAfter(d, -92) : d, d)]);
+    const rows = markTests(found, outs);
     const mine = rows.find(r => r.employee_id === me.id);
     const team = rows.filter(r => r.employee_id !== me.id);
-    const waiting = requests.filter(r => r.status === 'pending' && r.employee_id !== me.id).length;
+    const waiting = [...requests, ...outs].filter(r => r.status === 'pending' && r.employee_id !== me.id).length;
     const n = s => team.filter(r => s.includes(r.status)).length, started = d >= settings.attendance_from;
     return html`<div><h1>Hello, ${me.name}</h1><p class="muted">${date(d, { weekday: 'long', day: 'numeric', month: 'long' })}</p></div>
       ${me.no_attendance ? '' : html`<section class="card punch stack">
@@ -109,13 +116,14 @@ const pages = {
         ${mine?.out_at && !started ? html`<p>Test done: clock in and clock out both work.</p><button class="btn gold big" data-do="punch" data-kind="in">Test again</button>`
           : mine?.out_at ? html`<p>Done for today. You worked ${num(mine.hours).toFixed(1)} hours.</p>`
           : html`<button class="btn gold big" data-do="punch" data-kind="${mine?.in_at ? 'out' : 'in'}">${mine?.in_at ? 'Clock out' : 'Clock in'}</button>
-          <p class="muted small">Takes a selfie and your location at this moment only.${settings.office_lat == null ? '' : ` Works within ${settings.office_radius} m of the office.`}</p>`}
+          <p class="muted small">Takes a selfie and your location at this moment only.${settings.office_lat == null ? '' : canWorkOutside(me) ? ` Farther than ${settings.office_radius} m from the office, your manager must approve it.` : ` Works within ${settings.office_radius} m of the office.`}</p>`}
+        ${mine ? outsideLines(mine) : ''}
       </section>`}
       ${missedNote(missed)}
       ${leads() ? html`<section class="stack"><h2>Team today</h2><div class="stats">
         <div><b>${team.filter(r => r.in_at).length}</b><span>Came in</span></div><div><b>${team.filter(r => r.late).length}</b><span>Late</span></div>
         <div><b>${n(['L', 'HL', 'HA'])}</b><span>On leave</span></div><div><b>${n([''])}</b><span>Not in yet</span></div></div>
-        ${waiting ? html`<a class="btn" href="#team" data-do="approvals">${waiting} leave request${waiting > 1 ? 's' : ''} waiting for you</a>` : ''}</section>` : ''}
+        ${waiting ? html`<a class="btn" href="#team" data-do="approvals">${waiting} request${waiting > 1 ? 's' : ''} waiting for you</a>` : ''}</section>` : ''}
       <section class="stack"><h2>Leave balance</h2>${balanceTiles(balance)}</section>
       <a class="btn" href="#slips">My salary slips</a>
       ${installed() ? '' : html`<section class="card row"><p class="grow">Add this app to your home screen to open it in one tap.</p><button class="btn" data-do="install">Show me how</button></section>`}`;
@@ -143,7 +151,7 @@ const pages = {
   },
 
   async team() {
-    const tabs = html`<div class="row">${[['today', 'Today'], ['approvals', 'Leave'], ['month', 'Monthly report']].map(([k, t]) =>
+    const tabs = html`<div class="row">${[['today', 'Today'], ['approvals', 'Approvals'], ['month', 'Monthly report']].map(([k, t]) =>
       html`<button class="btn ${teamTab === k ? 'main' : ''}" data-do="tab" data-tab="${k}" aria-pressed="${teamTab === k}">${t}</button>`)}</div>`;
     const others = p => p.employee_id !== me.id || me.role === 'admin';
     if (teamTab === 'today') {
@@ -151,13 +159,20 @@ const pages = {
       return html`<h1>Team</h1>${tabs}<ul class="list">${rows.map(r => dayRow(r, r.name))}</ul>`;
     }
     if (teamTab === 'approvals') {
-      const all = (await api.list('leave_requests', 'from_day', true)).filter(others);
+      const [leaves, outs] = await Promise.all([api.list('leave_requests', 'from_day', true), outsideOffice(dayAfter(today(), -92), today())]), all = leaves.filter(others);
+      const away = outs.filter(others).toReversed(), awayWait = away.filter(o => o.status === 'pending'), awayDone = away.filter(o => o.status !== 'pending').slice(0, 50);
+      const awayLine = o => html`<b>${nameOf(o.employee_id)}</b><p class="small">${o.kind === 'in' ? 'Clock in' : 'Clock out'}: ${date(o.day)}, ${time(o.at)}${o.practice ? ' (test)' : ''}</p><p class="small">Remark: ${o.note}</p>
+        <p class="small muted">${metres(o.metres)} from the office. ${place(o.lat, o.lng, o.accuracy)}${o.reply ? `. Reply: ${o.reply}` : ''}</p>`;
+      const selfie = o => o.selfie ? html`<button class="btn" data-do="selfie" data-path="${o.selfie}" data-name="${nameOf(o.employee_id)}">Selfie</button>` : '';
       const wait = all.filter(r => r.status === 'pending'), done = all.filter(r => r.status !== 'pending').slice(0, 50);
       const line = r => html`<b>${nameOf(r.employee_id)}</b><p class="small">${range(r.from_day, r.to_day)}: ${r.code}, ${num(r.days)} day(s)${r.half_day ? ', half day' : ''}</p><p class="small muted">${r.reason}</p>`;
-      return html`<h1>Team</h1>${tabs}<section class="stack"><h2>Waiting for a decision</h2>${wait.length ? html`<ul class="list">${wait.map(r => html`<li class="row"><div class="grow">${line(r)}</div>
+      return html`<h1>Team</h1>${tabs}${awayWait.length ? html`<section class="stack"><h2>Clock-ins outside the office</h2><p class="small muted">These count as worked until you decide. Rejecting one removes it from the attendance.</p><ul class="list">${awayWait.map(o => html`<li class="row ask"><div class="grow">${awayLine(o)}</div>${selfie(o)}
+        <button class="btn" data-do="decideOutside" data-id="${o.id}" data-yes="">Reject</button><button class="btn main" data-do="decideOutside" data-id="${o.id}" data-yes="1">Approve</button></li>`)}</ul></section>` : ''}
+        <section class="stack"><h2>Leave waiting for a decision</h2>${wait.length ? html`<ul class="list">${wait.map(r => html`<li class="row"><div class="grow">${line(r)}</div>
         <button class="btn" data-do="decide" data-id="${r.id}" data-yes="">Reject</button><button class="btn main" data-do="decide" data-id="${r.id}" data-yes="1">Approve</button></li>`)}</ul>` : html`<p class="muted">No requests are waiting.</p>`}</section>
-        ${done.length ? html`<section class="stack"><h2>Decided</h2><ul class="list">${done.map(r => html`<li class="row"><div class="grow">${line(r)}</div>${leaveTag(r)}
-        ${isHr() && r.status === 'approved' ? html`<button class="btn" data-do="cancelLeave" data-id="${r.id}">Cancel leave</button>` : ''}</li>`)}</ul></section>` : ''}`;
+        ${done.length ? html`<section class="stack"><h2>Leave decided</h2><ul class="list">${done.map(r => html`<li class="row"><div class="grow">${line(r)}</div>${leaveTag(r)}
+        ${isHr() && r.status === 'approved' ? html`<button class="btn" data-do="cancelLeave" data-id="${r.id}">Cancel leave</button>` : ''}</li>`)}</ul></section>` : ''}
+        ${awayDone.length ? html`<section class="stack"><h2>Outside clock-ins decided</h2><ul class="list">${awayDone.map(o => html`<li class="row ask"><div class="grow">${awayLine(o)}</div>${selfie(o)}<span class="tag ${WAITING[o.status][1]}">${o.status === 'approved' ? 'Approved' : 'Rejected'}</span></li>`)}</ul></section>` : ''}`;
     }
     const sums = summarise(await report(month + '-01', monthEnd(month)));
     return html`<h1>Team</h1>${tabs}<div class="row">${monthPicker()}<button class="btn main" data-do="excel">Download Excel</button></div>
@@ -205,13 +220,14 @@ const pages = {
 
   async payroll() {
     payMonth ??= today().slice(0, 7);
-    const m = payMonth + '-01', [rows, runs] = await Promise.all([api.rpc('payroll', { p_month: m }), api.list('payroll_runs', 'month')]);
+    const m = payMonth + '-01', [rows, runs, outs] = await Promise.all([api.rpc('payroll', { p_month: m }), api.list('payroll_runs', 'month'), outsideOffice(m, monthEnd(payMonth))]);
+    const undecided = id => outs.filter(o => o.employee_id === id && o.status === 'pending' && !o.practice).length;
     const final = rows[0]?.finalised_at, run = runs.find(r => r.month === m), next = n => dayAfter(monthEnd(payMonth), n), ended = today() > next(1);
     const auto = !run?.by_hand && next(1) >= today().slice(0, 7) + '-01' && payMonth >= dayAfter(settings.attendance_from, -1).slice(0, 7), on = d => date(d, { day: 'numeric', month: 'long' });
     rows.forEach(r => slips.set(r.employee_id + r.month, r));
     const sum = k => rows.reduce((t, r) => t + num(r[k]), 0);
     const without = people.filter(p => p.active && !p.office_account && p.joining_date <= monthEnd(payMonth) && !rows.some(r => r.employee_id === p.id));
-    const notes = r => [num(r.net) < 0 && 'Deductions are more than the salary', !r.account_number && 'No bank account', num(r.held_days) && `${num(r.held_days)} day(s) paid while leave is waiting for a decision`, !final && r.no_clock_out && `${r.no_clock_out} day(s) without clock-out, counted as worked`].filter(Boolean).join('. ');
+    const notes = r => [num(r.net) < 0 && 'Deductions are more than the salary', !r.account_number && 'No bank account', !final && undecided(r.employee_id) && `${undecided(r.employee_id)} clock-in(s) outside the office not approved yet, counted as worked`, num(r.held_days) && `${num(r.held_days)} day(s) paid while leave is waiting for a decision`, !final && r.no_clock_out && `${r.no_clock_out} day(s) without clock-out, counted as worked`].filter(Boolean).join('. ');
     return html`<div class="row"><h1 class="grow">Payroll</h1><label>Month<input type="month" data-change="payMonth" value="${payMonth}" max="${today().slice(0, 7)}"></label></div>
       <p>${final ? html`<span class="good">Finalised on ${date(new Date(final).toLocaleDateString('en-CA', { timeZone: tz() }), { day: 'numeric', month: 'short', year: 'numeric' })}${rows[0].finalised_by ? '' : ' automatically'}.</span> Employees can see their slips.`
         : `Draft. Employees cannot see it yet. ${ended ? '' : `They can apply for leave until ${on(next(1))}. `}${auto ? `Slips are made automatically ${today() >= next(7) ? 'tonight' : `on ${on(next(7))}`}.` : 'Check each person, then finalise.'}`}</p>
@@ -260,7 +276,7 @@ const pages = {
       <form class="card stack" data-form="officePlace"><h2>Clock-in location</h2><div class="fields">
         <label>Latitude<input name="office_lat" inputmode="decimal" value="${s.office_lat}"></label><label>Longitude<input name="office_lng" inputmode="decimal" value="${s.office_lng}"></label>
         <label>Allowed distance (metres)<input type="number" name="office_radius" min="20" max="5000" value="${s.office_radius}" required></label></div>
-        <p class="small muted">Employees can clock in and out only this close to the office. Leave latitude and longitude empty to allow it anywhere.</p>
+        <p class="small muted">Employees can clock in and out only this close to the office. People in the Sales department can do it from farther away, with a remark and their manager's approval. Leave latitude and longitude empty to allow it anywhere.</p>
         <button class="btn main">Save location</button></form>
       <form class="card stack" data-form="paySettings"><h2>Salary slips and letters</h2><div class="fields">
         <label>Company address<input name="company_address" maxlength="100" value="${s.company_address}"></label>
@@ -309,8 +325,8 @@ const offText = p => `every ${DAYS[p.week_off ?? settings.week_off]}${p.extra_of
 const seen = new Map(); // rows shown on screen, so the details dialog need not fetch again
 function dayRow(r, title) {
   const key = r.employee_id + r.day; seen.set(key, r);
-  const came = !r.in_at || r.status === 'T' ? '' : r.late ? 'late' : 'ontime';
-  return html`<li class="row ${came}"><div class="grow"><b>${title}</b><p class="small muted">${r.in_at ? html`<span class="in">${time(r.in_at)}</span>${` to ${time(r.out_at)}${r.hours ? `, ${num(r.hours).toFixed(1)} h` : ''}`}` : ''}${r.edited ? ' Corrected by HR' : ''}</p></div>${tag(r)}
+  const came = !r.in_at || r.status === 'T' || r.outside.some(o => o.kind === 'in' && o.status === 'pending') ? '' : r.late ? 'late' : 'ontime';
+  return html`<li class="row ${came} ${r.outside.length ? 'ask' : ''}"><div class="grow"><b>${title}</b><p class="small muted">${r.in_at ? html`<span class="in">${time(r.in_at)}</span>${` to ${time(r.out_at)}${r.hours ? `, ${num(r.hours).toFixed(1)} h` : ''}`}` : ''}${r.edited ? ' Corrected by HR' : ''}</p>${outsideLines(r)}</div>${tag(r)}
     ${r.in_at || isHr() ? html`<button class="btn" data-do="day" data-key="${key}">Details</button>` : ''}</li>`;
 }
 const place = (la, ln, acc) => la == null ? 'No location' : html`<a href="https://maps.google.com/?q=${la},${ln}" target="_blank" rel="noreferrer">Open map</a> (within ${Math.round(acc ?? 0)} m)`;
@@ -341,8 +357,8 @@ async function excel() {
   add('Summary', [['Code', 'Name', 'Department', ...COLS.map(c => c[0])], ...sums.map(s => [s.code, s.name, s.department, ...COLS.map(c => +c[1](s))])], [10, 24, 16, ...COLS.map(() => 12)]);
   add('Register', [['Code', 'Name', ...days.map(d => +d.slice(8))], ...sums.map(s => [s.code, s.name, ...days.map(d => { const r = at.get(s.id + d); return r ? (r.status === 'WO' ? 'W/O' : r.status) + (r.late ? ' late' : '') : ''; })]),
     [], ['Key', Object.entries(STATUS).filter(([k]) => k && k !== 'T').map(([k, v]) => `${k === 'WO' ? 'W/O' : k} = ${k === 'WO' ? 'Week off' : v[0]}`).join(', ')]], [10, 24, ...days.map(() => 7)]);
-  add('Daily log', [['Date', 'Code', 'Name', 'Status', 'Late', 'In', 'Out', 'Hours', 'Leave', 'HR note'], ...rows.filter(r => r.day <= today()).map(r =>
-    [r.day, r.emp_code, r.name, STATUS[r.status][0], r.late ? 'Yes' : '', time24(r.in_at), time24(r.out_at), r.hours == null ? '' : num(r.hours), r.leave_code ?? '', r.note ?? ''])], [12, 10, 24, 16, 7, 8, 8, 8, 8, 30]);
+  add('Daily log', [['Date', 'Code', 'Name', 'Status', 'Late', 'In', 'Out', 'Hours', 'Leave', 'HR note', 'Outside office'], ...rows.filter(r => r.day <= today()).map(r =>
+    [r.day, r.emp_code, r.name, STATUS[r.status][0], r.late ? 'Yes' : '', time24(r.in_at), time24(r.out_at), r.hours == null ? '' : num(r.hours), r.leave_code ?? '', r.note ?? '', r.outside.map(o => `${o.kind === 'in' ? 'In' : 'Out'} ${time24(o.at)}, ${WAITING[o.status][0]}: ${o.note}`).join('; ')])], [12, 10, 24, 16, 7, 8, 8, 8, 8, 30, 50]);
   X.writeFile(book, `Attendance-${month}.xlsx`);
 }
 
@@ -379,7 +395,7 @@ const locate = () => new Promise((ok, no) => {
 async function punchDialog(kind) {
   if (!me.consent_at) {
     return open(html`<div class="stack"><h1>Before your first punch</h1>
-      <p>Each time you clock in or out, this app records the time, one selfie and your location at that moment. It does not track you in between.${settings.office_lat == null ? '' : ` Clocking in and out works only within ${settings.office_radius} m of the office.`}</p>
+      <p>Each time you clock in or out, this app records the time, one selfie and your location at that moment. It does not track you in between.${settings.office_lat == null ? '' : ` Clocking in and out works within ${settings.office_radius} m of the office.${canWorkOutside(me) ? ' Farther away, you must write a remark and your manager approves it.' : ''}`}</p>
       <p>Your manager and HR can see these. Selfies are deleted after ${settings.selfie_days} days. The attendance times are kept as work records.</p>
       <div class="row">${closeBtn}<button class="btn main" data-do="accept" data-kind="${kind}">I understand and agree</button></div></div>`);
   }
@@ -395,9 +411,14 @@ async function punchDialog(kind) {
       }, e => { throw new Error(e.name === 'NotAllowedError' ? 'Camera is blocked. Allow camera for this app in your phone settings, then try again.' : 'Could not open the camera. Close other apps using it and try again.'); }),
       locate()]);
     if (!video.isConnected) return;
-    if (away(pos) > settings.office_radius) throw new Error(`You are about ${metres(away(pos))} from the office. Clock in and out within ${settings.office_radius} m of it.${pos.accuracy > settings.office_radius ? ` Your location is only accurate to ${metres(pos.accuracy)}, so turn on GPS and precise location, move near a window and try again.` : ''}`);
+    const outside = away(pos) > settings.office_radius;
+    if (outside && !canWorkOutside(me)) throw new Error(`You are about ${metres(away(pos))} from the office. Clock in and out within ${settings.office_radius} m of it.${pos.accuracy > settings.office_radius ? ` Your location is only accurate to ${metres(pos.accuracy)}, so turn on GPS and precise location, move near a window and try again.` : ''}`);
     video.pos = pos;
-    $('#gps').textContent = `Location found, accurate to ${Math.round(pos.accuracy)} m.`;
+    $('#gps').textContent = outside ? `You are about ${metres(away(pos))} from the office, so your manager must approve this.` : `Location found, accurate to ${Math.round(pos.accuracy)} m.`;
+    if (outside) {
+      $('#gps').insertAdjacentHTML('afterend', html`<label>Remark: why are you ${kind === 'in' ? 'clocking in' : 'clocking out'} outside the office?<textarea id="remark" rows="2" maxlength="300" placeholder="For example: site visit with a client, project name"></textarea></label>`);
+      $('#snap').textContent = 'Take selfie and send for approval';
+    }
     $('#snap').disabled = false;
   } catch (e) {
     if (video.isConnected) { stopCamera(); $('#gps').className = 'bad'; $('#gps').textContent = e.message; const again = $('#snap'); again.dataset.do = 'punch'; again.textContent = 'Try again'; again.disabled = false; }
@@ -451,7 +472,7 @@ async function staffDialog(id) {
   const locked = me.role !== 'admin' && (p.role === 'admin' || (p.role === 'hr' && p.id !== me.id));
   open(html`<div class="stack"><div class="row">${photo ? html`<img class="photo" src="${photo}" alt="Photo of ${p.name}">` : ''}<div class="grow"><h1>${p.name}</h1>
       <p class="muted">${p.emp_code}. ${p.designation ?? ''}</p><p class="small">${p.email}<br>${p.mobile ?? ''}</p>
-      <p class="small muted">Joined ${date(p.joining_date, { day: 'numeric', month: 'short', year: 'numeric' })}. Reports to ${p.manager_id ? nameOf(p.manager_id) : 'no one'}.</p><p class="small muted">Week off: ${offText(p)}${p.no_attendance ? '. Does not clock in' : ''}</p></div></div>
+      <p class="small muted">Joined ${date(p.joining_date, { day: 'numeric', month: 'short', year: 'numeric' })}. Reports to ${p.manager_id ? nameOf(p.manager_id) : 'no one'}.</p><p class="small muted">Week off: ${offText(p)}${p.no_attendance ? '. Does not clock in' : canWorkOutside(p) ? '. Sales: can clock in outside the office with the manager\'s approval' : ''}</p></div></div>
     <div class="row"><button class="btn" data-do="editStaff" data-id="${id}">Edit details</button>${p.office_account ? '' : html`<button class="btn" data-do="salary" data-id="${id}">Salary</button>`}${editPay(id) && !p.office_account ? html`<button class="btn" data-do="letters" data-id="${id}">Letters</button>` : ''}
       ${p.active && !locked && id !== me.id ? html`<button class="btn" data-do="staffLogin" data-id="${id}">${p.user_id ? 'Reset password' : 'Create login'}</button>` : ''}
       <label class="btn">${photo ? 'Change photo' : 'Add photo'} (up to 1 MB)<input type="file" accept="image/*" hidden data-change="photo" data-id="${id}"></label></div>
@@ -585,11 +606,13 @@ const actions = {
   async snap(b) {
     const v = dialog.querySelector('video');
     if (!v.videoWidth) throw new Error('The camera is still starting. Try again in a second.');
+    const remark = $('#remark'), note = remark?.value.trim() ?? null;
+    if (remark && note.length < 3) { remark.focus(); throw new Error('Please write a remark for your manager'); }
     const blob = await jpeg(v, v.videoWidth, v.videoHeight, 480, .6), { latitude, longitude, accuracy } = v.pos;
     const path = `${me.id}/${today().slice(0, 7)}/${crypto.randomUUID()}.jpg`;
     await api.upload('selfies', path, blob);
-    await api.rpc('punch', { p_lat: latitude, p_lng: longitude, p_accuracy: accuracy, p_selfie: path });
-    dialog.close(); toast(b.kind === 'in' ? 'Clocked in' : 'Clocked out'); await render();
+    await api.rpc('punch', { p_lat: latitude, p_lng: longitude, p_accuracy: accuracy, p_selfie: path, p_note: note });
+    dialog.close(); toast((b.kind === 'in' ? 'Clocked in' : 'Clocked out') + (remark ? '. Sent to your manager for approval' : '')); await render();
   },
   async day(b) {
     const r = seen.get(b.key);
@@ -598,7 +621,7 @@ const actions = {
     const side = (t, at, img, loc) => html`<div class="stack grow"><h2>${t}: ${time(at)}</h2>${img ? html`<img class="photo" src="${img}" alt="${t} selfie">` : html`<p class="small muted">No selfie</p>`}<p class="small">${loc}</p></div>`;
     open(html`<div class="stack"><div><h1>${r.name}</h1><p class="muted">${date(r.day)}</p></div>${tag(r)}
       ${r.in_at ? html`<div class="row">${side('In', r.in_at, i, place(r.in_lat, r.in_lng, r.in_accuracy))}${r.out_at ? side('Out', r.out_at, o, place(r.out_lat, r.out_lng, r.out_accuracy)) : ''}</div>` : ''}
-      ${r.note ? html`<p class="small">HR note: ${r.note}</p>` : ''}
+      ${outsideLines(r)}${r.note ? html`<p class="small">HR note: ${r.note}</p>` : ''}
       ${isHr() && (r.employee_id !== me.id || me.role === 'admin') ? html`<form class="stack" data-form="correct" data-emp="${r.employee_id}" data-day="${r.day}"><h2>Correct this day</h2><div class="fields">
         <label>In<input type="time" name="in" value="${time24(r.in_at)}" required></label><label>Out<input type="time" name="out" value="${time24(r.out_at)}"></label>
         <label>Reason<input name="note" value="${r.note}" required></label></div><button class="btn">Save correction</button></form>` : ''}${closeBtn}</div>`);
@@ -610,6 +633,13 @@ const actions = {
   excel,
   applyLeave: () => leaveForm('', today()),
   async cancelLeave(b) { if (!confirm('Cancel this leave?')) return; await api.rpc('cancel_leave', { p_id: b.id }); dialog.close(); toast('Leave cancelled'); await render(); },
+  async selfie(b) { const url = await api.fileUrl('selfies', b.path); open(html`<div class="stack"><h1>${b.name}</h1><img class="selfie" src="${url}" alt="Selfie of ${b.name}">${closeBtn}</div>`); },
+  async decideOutside(b) {
+    const note = b.yes ? '' : prompt('Reason for rejecting (the employee will see this)');
+    if (note === null) return;
+    if (!b.yes && !note.trim()) throw new Error('Please write a reason');
+    await api.rpc('decide_outside', { p_id: b.id, p_approve: !!b.yes, p_note: note }); toast(b.yes ? 'Approved' : 'Rejected and removed from attendance'); await render();
+  },
   async decide(b) {
     const note = b.yes ? '' : prompt('Reason for rejecting (the employee will see this)');
     if (note === null) return;
