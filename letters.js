@@ -35,7 +35,7 @@ For **${c.company}**
 
 
 **${f.signatory_title}**
-**${office}**${contact ? `\n**Contact:** ${contact}` : ''}`;
+**${c.company}**${contact ? `\n**Contact:** ${contact}` : ''}`;
   }
 
   const salary = `Total salary: ${rs(f.salary)} a month
