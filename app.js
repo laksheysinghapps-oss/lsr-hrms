@@ -3,6 +3,7 @@ import { payslipPdf, earnings, cuts } from './payslip.js';
 import { textPdf } from './pdf.js';
 import { LETTERS, ADDRESS, draft } from './letters.js';
 import { themeFor, celebrate } from './themes.js';
+import { journey } from './journey.js';
 
 const $ = s => document.querySelector(s);
 const app = $('#app'), dialog = $('#dialog'), loader = $('#loader');
@@ -161,12 +162,9 @@ const pages = {
   },
 
   async staff() {
-    const sorted = people.toSorted((a, b) => b.active - a.active || a.name.localeCompare(b.name));
     return html`<div class="row"><h1 class="grow">Staff</h1><a class="btn" href="#payroll">Payroll</a><a class="btn" href="#history">Leave history</a><a class="btn" href="#calendar">Off days</a><a class="btn" href="#settings">Settings</a><button class="btn main" data-do="editStaff">Add employee</button></div>
-      <ul class="list">${sorted.map(p => html`<li class="row"><div class="grow"><b>${p.name}</b> <span class="muted small">${p.emp_code}</span>
-        <p class="small muted">${[p.designation, p.department].filter(Boolean).join(', ')}</p></div>
-        ${!p.active ? html`<span class="tag muted">Inactive</span>` : !p.user_id ? html`<span class="tag warn">No login yet</span>` : ''}
-        <button class="btn" data-do="viewStaff" data-id="${p.id}">Open</button></li>`)}</ul>`;
+      <label>Search an employee to see their journey<input type="search" data-input="findStaff" placeholder="Name, employee code or designation" autocomplete="off"></label>
+      <div id="found" class="stack" aria-live="polite">${staffList('')}</div>`;
   },
 
   async history() {
@@ -369,6 +367,23 @@ async function punchDialog(kind) {
 
 // ---------- Staff ----------
 const KINDS = ['PAN', 'Aadhaar', 'Bank proof', 'Education proof', ...Object.values(LETTERS), 'Other'];
+// Everyone in a short list, or the journey of each person who matches the search.
+function staffList(search) {
+  const words = search.toLowerCase().split(/\s+/).filter(Boolean), sorted = people.toSorted((a, b) => b.active - a.active || a.name.localeCompare(b.name));
+  const found = sorted.filter(p => { const all = [p.name, p.emp_code, p.designation, p.department].join(' ').toLowerCase(); return words.every(w => all.includes(w)); });
+  const status = p => !p.active ? html`<span class="tag muted">Inactive</span>` : !p.user_id ? html`<span class="tag warn">No login yet</span>` : '';
+  const open = p => html`<button class="btn" data-do="viewStaff" data-id="${p.id}">Open</button>`;
+  if (!found.length) return html`<p class="muted">No employee matches "${search.trim()}".</p>`;
+  if (words.length) return found.map(p => html`<section class="card stack"><div class="row"><div class="grow"><h2>${p.name}</h2><p class="muted">${p.designation || 'No designation yet'}</p></div>${status(p)}${open(p)}</div>${journeyView(p)}</section>`).join('');
+  return html`<ul class="list">${sorted.map(p => html`<li class="row"><div class="grow"><b>${p.name}</b> <span class="muted small">${p.emp_code}</span>
+        <p class="small muted">${[p.designation, p.department].filter(Boolean).join(', ')}</p></div>${status(p)}${open(p)}</li>`)}</ul>`;
+}
+function journeyView(p) {
+  const { done, next, gone } = journey(p.joining_date, p.exit_date, today()), full = d => date(d, { day: 'numeric', month: 'long', year: 'numeric' }), years = n => `${n} year${n > 1 ? 's' : ''}`;
+  const step = (kind, title, day) => html`<li class="${kind}"><b>${title}</b><span>${full(day)}</span></li>`;
+  return html`<ol class="journey">${step('', p.joining_date > today() ? 'Joining date' : `Joined ${settings.company_name}`, p.joining_date)}${done.map(m => step('done', `${years(m.years)} completed`, m.day))}${gone ? step('', 'Last working day', p.exit_date) : ''}${next ? step('next', `Next: ${years(next.years)}`, next.day) : ''}</ol>`;
+}
+
 async function staffDialog(id) {
   const p = people.find(x => x.id === id), asOn = leaveDay ?? today();
   const [docs, balance, photo] = await Promise.all([api.list('documents', 'created_at'), api.rpc('leave_balance', { p_employee: id, p_day: asOn }),
@@ -380,6 +395,7 @@ async function staffDialog(id) {
     <div class="row"><button class="btn" data-do="editStaff" data-id="${id}">Edit details</button><button class="btn" data-do="salary" data-id="${id}">Salary</button>${editPay(id) ? html`<button class="btn" data-do="letters" data-id="${id}">Letters</button>` : ''}
       ${p.active && !locked && id !== me.id ? html`<button class="btn" data-do="staffLogin" data-id="${id}">${p.user_id ? 'Reset password' : 'Create login'}</button>` : ''}
       <label class="btn">${photo ? 'Change photo' : 'Add photo'} (up to 1 MB)<input type="file" accept="image/*" hidden data-change="photo" data-id="${id}"></label></div>
+    <section class="stack"><h2>Journey</h2>${journeyView(p)}</section>
     <section class="stack"><h2>Documents and letters (HR only)</h2>${docs.filter(d => d.employee_id === id).map(d => html`<div class="row"><span class="grow">${d.kind}</span>
         <button class="btn" data-do="openDoc" data-path="${d.path}">Open</button><button class="btn danger" data-do="deleteDoc" data-id="${d.id}" data-path="${d.path}" data-emp="${id}" data-kind="${d.kind}">Delete</button></div>`)}
       <form class="fields" data-form="doc" data-id="${id}"><label>Type<select name="kind">${KINDS.map(k => html`<option>${k}</option>`)}</select></label>
@@ -747,7 +763,10 @@ async function run(el, fn) {
 document.addEventListener('click', e => { const b = e.target.closest('[data-do]'); if (b) run(b, () => actions[b.dataset.do]({ ...b.dataset })); });
 document.addEventListener('submit', e => { const f = e.target.closest('[data-form]'); if (!f) return; e.preventDefault(); const data = new FormData(f); run(e.submitter, () => forms[f.dataset.form](data, f.dataset, f)); });
 document.addEventListener('change', e => { const c = e.target.dataset.change; if (c) run(null, () => changes[c](e.target)); });
-document.addEventListener('input', e => { if (e.target.dataset.input === 'total') $('#split').textContent = splitText(Math.round(+e.target.value)); });
+document.addEventListener('input', e => {
+  if (e.target.dataset.input === 'total') $('#split').textContent = splitText(Math.round(+e.target.value));
+  if (e.target.dataset.input === 'findStaff') $('#found').innerHTML = staffList(e.target.value);
+});
 addEventListener('hashchange', () => { if (me && settings) run(null, () => render(true)); });
 
 // ---------- Start ----------
