@@ -23,7 +23,7 @@ function wait(promise) {
   return promise;
 }
 // Every request to the server goes through wait(), so no page or button has to remember to.
-const READS = ['uid', 'list', 'fileUrl', 'rpcAll', 'open_app', 'leave_balance', 'my_missed_days', 'my_payslips', 'payroll', 'month_plan', 'salary_history', 'get_pay_details'];
+const READS = ['uid', 'list', 'fileUrl', 'fileUrls', 'employee_wall', 'rpcAll', 'open_app', 'leave_balance', 'my_missed_days', 'my_payslips', 'payroll', 'month_plan', 'salary_history', 'get_pay_details'];
 const api = server && Object.fromEntries(Object.entries(server).map(([k, f]) => [k, (...a) => {
   const p = Promise.resolve(f(...a));
   if (!READS.includes(k === 'rpc' ? a[0] : k)) { forget(); p.then(forget, forget); } // something was saved, so pages kept ready are out of date
@@ -161,6 +161,13 @@ const pages = {
       <p class="muted small">Choose a name to see each day.</p>`;
   },
 
+  async wall() {
+    wall = await api.rpc('employee_wall', {});
+    await wallPhotos();
+    return html`<h1>Employee wall</h1>
+      <label>Search<input type="search" data-input="findWall" placeholder="Name, designation or department" autocomplete="off"></label>
+      <div id="wall" aria-live="polite">${wallCards('')}</div>`;
+  },
   async staff() {
     return html`<div class="row"><h1 class="grow">Staff</h1><a class="btn" href="#payroll">Payroll</a><a class="btn" href="#history">Leave history</a><a class="btn" href="#calendar">Off days</a><a class="btn" href="#settings">Settings</a><button class="btn main" data-do="editStaff">Add employee</button></div>
       <label>Search an employee to see their journey<input type="search" data-input="findStaff" placeholder="Name, employee code or designation" autocomplete="off"></label>
@@ -367,6 +374,27 @@ async function punchDialog(kind) {
 
 // ---------- Staff ----------
 const KINDS = ['PAN', 'Aadhaar', 'Bank proof', 'Education proof', ...Object.values(LETTERS), 'Other'];
+// ---------- Employee wall: what everyone may see of a colleague ----------
+let wall = [];
+const pics = new Map(); // photo links last an hour; reusing them saves downloading the photos again
+async function wallPhotos() {
+  const need = wall.map(p => p.photo_path).filter(x => x && !(pics.get(x)?.until > Date.now()));
+  if (!need.length) return;
+  const urls = await api.fileUrls('photos', need).catch(() => ({})); // the wall still works without photos
+  for (const [path, url] of Object.entries(urls)) pics.set(path, { url, until: Date.now() + 50 * 60e3 });
+}
+const face = (p, big) => {
+  const url = pics.get(p.photo_path)?.url, letters = p.name.trim().split(/\s+/).map(w => w[0]);
+  return url ? html`<img class="face ${big ? 'big' : ''}" src="${url}" alt="${big ? `Photo of ${p.name}` : ''}">` : html`<span class="face ${big ? 'big' : ''}" aria-hidden="true">${(letters[0] + (letters.length > 1 ? letters.at(-1) : '')).toUpperCase()}</span>`;
+};
+function wallCards(search) {
+  const words = search.toLowerCase().split(/\s+/).filter(Boolean);
+  const found = wall.filter(p => { const all = [p.name, p.designation, p.department].join(' ').toLowerCase(); return words.every(w => all.includes(w)); });
+  if (!found.length) return html`<p class="muted">No employee matches "${search.trim()}".</p>`;
+  return html`<ul class="wall">${found.map(p => { const n = journey(p.joining_date, null, today()).done.length;
+    return html`<li><button data-do="wallPerson" data-id="${p.id}">${face(p)}<b>${p.name}</b><span class="small muted">${p.designation}</span>${n ? html`<span class="years">★ ${n} year${n > 1 ? 's' : ''}</span>` : ''}</button></li>`; })}</ul>`;
+}
+
 // Everyone in a short list, or the journey of each person who matches the search.
 function staffList(search) {
   const words = search.toLowerCase().split(/\s+/).filter(Boolean), sorted = people.toSorted((a, b) => b.active - a.active || a.name.localeCompare(b.name));
@@ -587,6 +615,12 @@ const actions = {
     if (!confirm(`Permanently delete this ${b.kind}? It cannot be recovered.`)) return;
     await api.removeFiles('documents', [b.path]); await api.remove('documents', 'id', b.id); toast('Document deleted'); await staffDialog(b.emp);
   },
+  wallPerson(b) {
+    const p = wall.find(x => x.id === b.id);
+    open(html`<div class="stack"><div class="row">${face(p, true)}<div class="grow"><h1>${p.name}</h1><p class="muted">${[p.designation, p.department].filter(Boolean).join(', ')}</p></div></div>
+      <section class="stack"><h2>Contact</h2>${p.mobile ? html`<a class="btn" href="tel:${p.mobile.replace(/[^+\d]/g, '')}">Call ${p.mobile}</a>` : html`<p class="small muted">No phone number yet</p>`}<a class="btn" href="mailto:${p.email}">Email ${p.email}</a></section>
+      <section class="stack"><h2>Journey</h2>${journeyView(p)}</section>${closeBtn}</div>`);
+  },
   letters: b => open(html`<div class="stack"><div><h1>Letters: ${nameOf(b.id)}</h1><p class="muted">For someone new, add them in Staff first. They do not need a login for this.</p></div>
     ${Object.entries(LETTERS).map(([k, t]) => html`<button class="btn" data-do="newLetter" data-id="${b.id}" data-kind="${k}">${t}</button>`)}${closeBtn}</div>`),
   newLetter: b => letterForm(b.id, b.kind),
@@ -635,7 +669,7 @@ const actions = {
     const photo = me.photo_path && await api.fileUrl('photos', me.photo_path).catch(() => null);
     open(html`<div class="stack"><div class="row">${photo ? html`<img class="photo" src="${photo}" alt="Your photo">` : ''}<div class="grow"><h1>${me.name}</h1><p class="muted">${me.email}<br>${me.emp_code}. ${me.designation ?? ''}</p></div></div>
     <section class="stack"><h2>My journey</h2>${journeyView(me)}</section>
-    <label class="btn">${photo ? 'Change my photo' : 'Add my photo'} (up to 1 MB)<input type="file" accept="image/*" hidden data-change="photo" data-own data-id="${me.id}"></label>
+    <label class="btn">${photo ? 'Change my photo' : 'Add my photo'} (up to 1 MB)<input type="file" accept="image/*" hidden data-change="photo" data-own data-id="${me.id}"></label><p class="small muted">Everyone in the company can see your photo, designation, department, phone number, email and journey on the Wall.</p>
     <button class="btn" data-do="install">Add to home screen</button><button class="btn" data-do="newPassword">Change password</button><button class="btn danger" data-do="logout">Sign out</button>${closeBtn}</div>`);
   },
   newPassword: () => { dialog.close(); passwordScreen(); },
@@ -766,6 +800,7 @@ document.addEventListener('submit', e => { const f = e.target.closest('[data-for
 document.addEventListener('change', e => { const c = e.target.dataset.change; if (c) run(null, () => changes[c](e.target)); });
 document.addEventListener('input', e => {
   if (e.target.dataset.input === 'total') $('#split').textContent = splitText(Math.round(+e.target.value));
+  if (e.target.dataset.input === 'findWall') $('#wall').innerHTML = wallCards(e.target.value);
   if (e.target.dataset.input === 'findStaff') $('#found').innerHTML = staffList(e.target.value);
 });
 addEventListener('hashchange', () => { if (me && settings) run(null, () => render(true)); });
@@ -786,11 +821,11 @@ function load(page) { // without the loading sign
 }
 // Loads the other pages ahead, so the first tap on each one is instant.
 async function getReady() {
-  const first = ['attendance', 'leave', ...(leads() ? ['team'] : []), ...(isHr() ? ['staff'] : []), 'slips'], then = ['home', 'history', ...(isHr() ? ['payroll', 'settings', 'calendar'] : [])];
+  const first = ['attendance', 'leave', ...(leads() ? ['team'] : []), ...(isHr() ? ['staff'] : []), 'slips'], then = ['wall', 'home', 'history', ...(isHr() ? ['payroll', 'settings', 'calendar'] : [])];
   for (const group of [first, then]) await Promise.allSettled(group.filter(p => !kept.has(p)).map(load));
 }
 async function render(tapped = false) {
-  const nav = [['home', 'Home'], ['attendance', 'Attendance'], ['leave', 'Leave'], ...(leads() ? [['team', 'Team']] : []), ...(isHr() ? [['staff', 'Staff']] : [])];
+  const nav = [['home', 'Home'], ['attendance', 'Attendance'], ['leave', 'Leave'], ['wall', 'Wall'], ...(leads() ? [['team', 'Team']] : []), ...(isHr() ? [['staff', 'Staff']] : [])];
   let page = location.hash.slice(1) || 'home';
   if (!nav.some(n => n[0] === page) && !['slips', 'history'].includes(page) && !(['settings', 'calendar', 'payroll'].includes(page) && isHr())) page = 'home';
   const mine = ++turn, before = tapped && kept.get(page);

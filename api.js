@@ -28,6 +28,7 @@ function live() {
     remove: (table, key, val) => ok(sb.from(table).delete().eq(key, val)),
     upload: (bucket, path, blob) => ok(sb.storage.from(bucket).upload(path, blob, { contentType: blob.type })),
     fileUrl: async (bucket, path) => (await ok(sb.storage.from(bucket).createSignedUrl(path, 300))).signedUrl,
+    fileUrls: async (bucket, paths) => Object.fromEntries((await ok(sb.storage.from(bucket).createSignedUrls(paths, 3600))).filter(f => f.signedUrl).map(f => [f.path, f.signedUrl])),
     removeFiles: (bucket, paths) => ok(sb.storage.from(bucket).remove(paths)),
     staffLogin: async employee_id => {
       const { data, error } = await sb.functions.invoke('staff-login', { body: { employee_id } });
@@ -63,6 +64,7 @@ function demo() {
       return call('upload', { bucket, path, data });
     },
     fileUrl: (bucket, path) => call('file', { bucket, path }),
+    fileUrls: async (bucket, paths) => Object.fromEntries(await Promise.all(paths.map(async path => [path, await call('file', { bucket, path })]))),
     removeFiles: (bucket, paths) => call('removeFiles', { bucket, paths }),
     staffLogin: employee_id => call('staffLogin', { employee_id }),
   };
