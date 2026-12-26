@@ -1,4 +1,5 @@
 // A tiny A4 PDF writer. It uses the PDF's built-in Helvetica, so no library or font file is needed.
+import { LOGO } from './logo.js';
 export const money = v => Number(v).toLocaleString('en-IN', { maximumFractionDigits: 2 });
 const plain = s => String(s ?? '').replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/[–—]/g, '-').replace(/₹\s*/g, 'Rs. ').replace(/[^\x20-\x7e\xa0-\xff]/g, '?');
 // Helvetica letter widths for characters 32 to 126, in thousandths of the font size.
@@ -10,20 +11,19 @@ const width = (s, size, bold) => [...plain(s)].reduce((w, c) => w + (W[c.charCod
 export const text = (x, y, s, size = 10, bold = false, grey = false) => `BT ${grey ? '0.38' : '0.1'} g /F${bold ? 2 : 1} ${size} Tf ${x} ${y} Td (${plain(s).replace(/[\\()]/g, '\\$&')}) Tj ET`;
 export const right = (x, y, v, size = 10, bold = false) => text(x - width(money(v), size, bold), y, money(v), size, bold);
 export const line = (y, x1 = 48, x2 = 547) => `0.8 G 0.7 w ${x1} ${y} m ${x2} ${y} l S`;
-export const letterhead = c => [text(48, 782, c.company_name, 17, true), c.company_address ? text(48, 766, c.company_address, 9, false, true) : ''];
 
 // The logo on a dark band across the top of the page. Its lettering is white, so it needs the dark behind it.
-export const band = (c, logo) => [`0.102 g 0 778 595 64 re f`, `q ${36 * logo.w / logo.h} 0 0 36 48 792 cm /Logo Do Q`, c.company_address ? text(48, 762, c.company_address, 9, false, true) : ''];
+export const letterhead = c => [`0.102 g 0 778 595 64 re f`, `q ${36 * LOGO.w / LOGO.h} 0 0 36 48 792 cm /Logo Do Q`, c.company_address ? text(48, 762, c.company_address, 9, false, true) : ''];
 
-export function pdf(pages, logo) {
+export function pdf(pages) {
   const objects = ['<</Type/Catalog/Pages 2 0 R>>', `<</Type/Pages/Kids[${pages.map((_, i) => `${5 + i * 2} 0 R`).join(' ')}]/Count ${pages.length}>>`,
     ...['', '-Bold'].map(b => `<</Type/Font/Subtype/Type1/BaseFont/Helvetica${b}/Encoding/WinAnsiEncoding>>`)];
-  const image = logo ? `/XObject<</Logo ${5 + pages.length * 2} 0 R>>` : '';
   pages.forEach((ops, i) => {
     const s = ops.join('\n');
-    objects.push(`<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]/Resources<</Font<</F1 3 0 R/F2 4 0 R>>${image}>>/Contents ${6 + i * 2} 0 R>>`, `<</Length ${s.length}>>\nstream\n${s}\nendstream`);
+    objects.push(`<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]/Resources<</Font<</F1 3 0 R/F2 4 0 R>>/XObject<</Logo ${5 + pages.length * 2} 0 R>>>>/Contents ${6 + i * 2} 0 R>>`, `<</Length ${s.length}>>\nstream\n${s}\nendstream`);
   });
-  if (logo) { const d = atob(logo.jpeg); objects.push(`<</Type/XObject/Subtype/Image/Width ${logo.w}/Height ${logo.h}/ColorSpace/DeviceRGB/BitsPerComponent 8/Filter/DCTDecode/Length ${d.length}>>\nstream\n${d}\nendstream`); }
+  const photo = atob(LOGO.jpeg);
+  objects.push(`<</Type/XObject/Subtype/Image/Width ${LOGO.w}/Height ${LOGO.h}/ColorSpace/DeviceRGB/BitsPerComponent 8/Filter/DCTDecode/Length ${photo.length}>>\nstream\n${photo}\nendstream`);
   let out = '%PDF-1.4\n'; const at = [];
   objects.forEach((o, i) => { at.push(out.length); out += `${i + 1} 0 obj\n${o}\nendobj\n`; });
   const table = out.length;

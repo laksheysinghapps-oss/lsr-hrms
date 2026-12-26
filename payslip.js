@@ -1,6 +1,5 @@
 // The one-page salary slip.
-import { money, text, right, line, band, pdf } from './pdf.js';
-import { LOGO } from './logo.js';
+import { money, text, right, line, letterhead, pdf } from './pdf.js';
 const n = Number;
 
 const ONES = ['', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine', 'Ten', 'Eleven', 'Twelve', 'Thirteen', 'Fourteen', 'Fifteen', 'Sixteen', 'Seventeen', 'Eighteen', 'Nineteen'];
@@ -16,7 +15,7 @@ export const earnings = s => [['Basic Salary', s.basic], ['House Rent Allowance 
 export const cuts = s => [['Provident fund (PF)', s.pf], ['ESI', s.esi], ['Income tax (TDS)', s.tds], ...s.deductions.map(i => [i.label, i.amount])].filter(r => n(r[1]));
 
 export function payslipPdf(s, company, monthName) {
-  const L = 48, M = 306, R = 547, out = [...band(company, LOGO), text(L, 736, `Salary slip for ${monthName}`, 13, true), line(724)];
+  const L = 48, M = 306, R = 547, out = [...letterhead(company), text(L, 736, `Salary slip for ${monthName}`, 13, true), line(724)];
   const joined = new Date(s.joining_date + 'T00:00:00Z').toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
   const info = [['Name', s.name], ['Employee code', s.emp_code], ['Designation', s.designation], ['Department', s.department], ['Joining Date', joined],
     ['Days in month', s.days], ['Unpaid days', n(s.unpaid_days)], ['Paid days', n(s.paid_days)], ['Bank account', s.account_number && `Ending ${s.account_number.slice(-4)}`], ['PAN', s.pan]];
@@ -38,5 +37,5 @@ export function payslipPdf(s, company, monthName) {
     y -= 40 + s.leave_left.length * 17;
   }
   out.push(text(L, y - 20, 'This slip was made by computer and does not need a signature.', 8.5, false, true));
-  return pdf([out], LOGO);
+  return pdf([out]);
 }
