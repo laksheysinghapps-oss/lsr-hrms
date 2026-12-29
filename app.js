@@ -308,8 +308,8 @@ const pages = {
         <label>Usual probation (months, 0 for none)<input type="number" min="0" max="24" name="probation_months" value="${s.probation_months}"></label>
         <label>Usual notice period (days)<input type="number" min="0" max="180" name="notice_days" value="${s.notice_days}"></label></div>
         <button class="btn main">Save</button></form>
-      ${me.role === 'admin' ? html`<section class="card stack"><h2>Monthly salary email</h2>
-        <p class="small muted">On the 2nd of every month, a Google script emails last month's full salary report. It needs a key from here to read the salaries.</p>
+      ${me.role === 'admin' ? html`<section class="card stack"><h2>Emails and backup</h2>
+        <p class="small muted">On the 2nd of every month, a Google script emails last month's full salary report. It also sends the staff invitations, and saves a backup of the HRMS data to Google Drive every Sunday. It needs a key from here.</p>
         <p>${keys[0] ? `Key made on ${date(keys[0].made_at.slice(0, 10), { day: 'numeric', month: 'short', year: 'numeric' })}. ${keys[0].used_at ? `Last report read on ${new Date(keys[0].used_at).toLocaleString('en-IN', { timeZone: tz(), day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}.` : 'Not used yet.'}` : 'No key yet, so no report can be read.'}</p>
         <div class="row"><button class="btn main" data-do="reportKey" data-old="${keys[0] ? 1 : ''}">${keys[0] ? 'Make a new key' : 'Make a key'}</button>${keys[0] ? html`<button class="btn danger" data-do="stopReportKey">Turn off</button>` : ''}</div></section>` : ''}
       <form class="card stack" data-form="leaveTypes"><h2>Leave</h2><div class="fields">
@@ -771,14 +771,14 @@ const actions = {
     if (left.length) alert(`Not in the file, because the bank details were missing when the month was finalised: ${left.join(', ')}`);
   },
   async reportKey(b) {
-    if (b.old && !confirm('The key in use now will stop working. Make a new one?')) return;
+    if (b.old && !confirm('The key in use now will stop working, so emails and backups stop until the new key is in the Google script. Make a new one?')) return;
     const key = await api.rpc('new_report_key', {}); await render();
-    open(html`<div class="stack"><h1>Report key</h1><p>Copy it into the Google script now. It is shown only once. Do not send it to anyone: it opens everyone's salary and bank details.</p>
+    open(html`<div class="stack"><h1>Report key</h1><p>Copy it into the Google script now. It is shown only once. Do not send it to anyone: it opens all HRMS data, with everyone's salary, PAN and bank details.</p>
       <label>Key<input id="reportKey" value="${key}" readonly></label><div class="row">${closeBtn}<button class="btn main" data-do="copyKey">Copy</button></div></div>`);
   },
   async copyKey() { const i = $('#reportKey'); i.select(); await navigator.clipboard.writeText(i.value); toast('Copied'); },
   async stopReportKey() {
-    if (!confirm('Turn off the monthly salary email and staff invitations? The key will stop working.')) return;
+    if (!confirm('Turn off the monthly salary email, staff invitations and weekly backup? The key will stop working.')) return;
     await api.rpc('stop_report_key', {}); toast('Turned off'); await render();
   },
   async payExcel() {
