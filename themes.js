@@ -1,6 +1,6 @@
-// Festive look from 2 days before a holiday to 2 days after it. New Year starts on 29 December, and Christmas stays until then. Dates and names come from the holiday list in Settings.
+// Festive look for 3 days: the day before a holiday, the day itself and the day after. Dates and names come from the holiday list in Settings.
 // Colours for each theme are in styles.css, under the same key. Drawings are 40 x 40.
-const DAYS_AROUND = 2, BEFORE = { newyear: 3 }, AFTER = { christmas: 3 };
+const DAYS_AROUND = 1;
 const around = (n, f) => Array.from({ length: n }, (_, i) => f(360 / n * i)).join('');
 const flower = (petal, middle) => around(8, a => `<ellipse cx="20" cy="10" rx="5" ry="8" fill="${petal}" transform="rotate(${a} 20 20)"/>`) + `<circle cx="20" cy="20" r="6" fill="${middle}"/>`;
 const marigold = around(12, a => `<circle cx="20" cy="8" r="5" fill="#f28c18" transform="rotate(${a} 20 20)"/>`) + around(8, a => `<circle cx="20" cy="13" r="4.5" fill="#ffb629" transform="rotate(${a} 20 20)"/>`) + '<circle cx="20" cy="20" r="5" fill="#e06f00"/>';
@@ -41,7 +41,7 @@ const themeOf = h => THEMES.find(t => t[1].test(h.name)) ?? ['festive', null, h.
 // When two holidays are close together the nearer one wins, and the coming one if they are equally near.
 export function themeFor(day, holidays) {
   const [h] = holidays.map(h => ({ ...h, in: gap(day, h.day), theme: themeOf(h) }))
-    .filter(h => h.in <= (BEFORE[h.theme[0]] ?? DAYS_AROUND) && -h.in <= (AFTER[h.theme[0]] ?? DAYS_AROUND))
+    .filter(h => Math.abs(h.in) <= DAYS_AROUND)
     .sort((a, b) => Math.abs(a.in) - Math.abs(b.in) || b.in - a.in);
   if (!h) return null;
   const [key, , greeting, a, b] = h.theme;
